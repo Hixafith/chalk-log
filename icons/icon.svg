@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="75%">
+      <stop offset="0" stop-color="#f7f4ef"/><stop offset="1" stop-color="#e6e1d8"/>
+    </radialGradient>
+    <linearGradient id="hold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#9b5ff0"/><stop offset="1" stop-color="#6d36c4"/>
+    </linearGradient>
+    <filter id="rough"><feTurbulence type="fractalNoise" baseFrequency="1.6" numOctaves="2" seed="4"/><feColorMatrix values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 -1.6 1.1"/><feComposite in2="SourceGraphic" operator="in"/></filter>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <g fill="#cfc8bc"><circle cx="96" cy="96" r="7"/><circle cx="416" cy="96" r="7"/><circle cx="96" cy="416" r="7"/><circle cx="416" cy="416" r="7"/></g>
+  <path d="M120 318c-20-62 14-138 86-158 44-12 66 10 112 -4 58-18 100 22 98 84-2 62-44 112-118 116l-102 4c-38 2-64-10-76-42z" fill="url(#hold)"/>
+  <!-- chalk dust on the hold -->
+  <path d="M170 220c30-28 80-40 120-30 30 8 58 2 80-8 10 30 2 56-30 66-40 12-70-8-110 6-34 12-62-4-60-34z" fill="#fff" opacity=".55" filter="url(#rough)"/>
+  <circle cx="268" cy="282" r="22" fill="#4b2590"/>
+  <circle cx="268" cy="282" r="11" fill="#2a1452"/>
+  <g fill="#ffffff" opacity=".8"><circle cx="350" cy="370" r="5"/><circle cx="380" cy="352" r="3"/><circle cx="150" cy="380" r="4"/><circle cx="330" cy="398" r="2.5"/></g>
+</svg>

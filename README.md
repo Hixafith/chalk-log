@@ -1,0 +1,20 @@
+# Chalk Log
+
+A bouldering log for iPhone. Snap the wall, pick the route color, tap one of its holds, and Chalk Log finds the rest of the route, lets you fix it in a few taps, and saves a clean diagram with the date and an estimated V-grade.
+
+- Installable PWA: open the site in Safari → Share → **Add to Home Screen**. Works offline after the first load.
+- Everything stays on the phone (IndexedDB). Back up with Settings → Export / Import.
+- Plain HTML/CSS/JS, no build step.
+
+## Develop / test
+
+No Node needed. The test harness drives headless Microsoft Edge over the DevTools Protocol from a .NET file-based app, with iPhone emulation:
+
+```
+dotnet run tools/cdp.cs -- . test tests/e2e.js out
+dotnet run tools/cdp.cs -- . icons      # re-render icons/icon.svg to PNGs
+```
+
+`tests/e2e.js` generates synthetic wall photos (textured gray wall, lighting gradient, holds in 10 colors, colored specks, volumes), checks detection for every color, then runs the whole app flow: add a climb, tap-to-fix, diagram, grade estimation and learning, timeline across years, filters, stats, export/import, delete, dark mode and offline reload.
+
+When you change any app file, bump `VERSION` in `sw.js` so installed phones pick up the update.

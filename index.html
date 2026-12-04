@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Chalk Log</title>
+<meta name="description" content="Log your bouldering climbs as clean route diagrams.">
+<meta name="theme-color" content="#f4f1ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c1b1a" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Chalk Log">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <!-- HOME / TIMELINE -->
+  <section id="view-home" class="view active">
+    <header class="topbar">
+      <h1 class="brand">Chalk Log</h1>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="btn-filter" aria-label="Filter"><svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg><span class="dot" hidden></span></button>
+        <button class="icon-btn" id="btn-stats" aria-label="Stats"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></button>
+        <button class="icon-btn" id="btn-settings" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button>
+      </div>
+    </header>
+    <div id="filter-summary" class="filter-summary" hidden></div>
+    <main id="timeline" class="timeline"></main>
+    <nav id="year-rail" class="year-rail" hidden></nav>
+    <button id="btn-add" class="fab" aria-label="Add climb"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+    <input type="file" id="file-input" accept="image/*" hidden>
+  </section>
+
+  <!-- ADD / EDIT HOLDS -->
+  <section id="view-add" class="view">
+    <header class="topbar">
+      <button class="text-btn" id="add-cancel">Cancel</button>
+      <h2 id="add-title">New climb</h2>
+      <button class="text-btn strong" id="add-save" disabled>Save</button>
+    </header>
+    <div class="scroll">
+      <div class="panel" id="color-panel">
+        <div class="label-row"><span class="label">Route color</span><button class="link-btn" id="edit-colors">Edit colors</button></div>
+        <div class="chips" id="color-chips"></div>
+      </div>
+      <div class="hint" id="editor-hint">Pick the route color.</div>
+      <div class="editor-wrap" id="editor-wrap">
+        <canvas id="editor-canvas"></canvas>
+        <button class="mini-btn" id="zoom-reset" hidden>Reset zoom</button>
+        <div class="busy" id="editor-busy" hidden>Finding holds…</div>
+      </div>
+      <div class="editor-tools" id="editor-tools" hidden>
+        <div class="seg" id="mode-seg">
+          <button data-mode="holds" class="on">Holds</button>
+          <button data-mode="start">Start</button>
+          <button data-mode="top">Top</button>
+        </div>
+        <button class="tool-btn" id="undo-btn" disabled aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 010 12h-3"/></svg></button>
+      </div>
+      <div class="editor-sub" id="editor-sub" hidden>
+        <span id="hold-count">0 holds</span>
+        <label class="tol">Match <input type="range" id="tol" min="0" max="1" step="0.05" value="0.5"></label>
+        <button class="link-btn" id="resample">Resample</button>
+      </div>
+      <div id="details-panel" hidden>
+        <div class="panel">
+          <span class="label">Wall angle</span>
+          <div class="chips" id="angle-chips"></div>
+        </div>
+        <div class="panel row2">
+          <label class="field"><span class="label">Date</span><input type="date" id="add-date"></label>
+          <div class="field"><span class="label">Status</span>
+            <div class="seg" id="sent-seg"><button data-v="1" class="on">Sent</button><button data-v="0">Project</button></div>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="label-row"><span class="label">Grade</span><span class="small muted" id="grade-why"></span></div>
+          <button class="grade-big" id="add-grade">—</button>
+        </div>
+        <div class="panel">
+          <label class="field"><span class="label">Note</span><input type="text" id="add-note" maxlength="140" placeholder="Optional"></label>
+        </div>
+      </div>
+      <div class="bottom-space"></div>
+    </div>
+  </section>
+
+  <!-- DETAIL -->
+  <section id="view-detail" class="view">
+    <header class="topbar">
+      <button class="text-btn" id="detail-back">‹ Back</button>
+      <h2 id="detail-title">Climb</h2>
+      <span class="spacer"></span>
+    </header>
+    <div class="scroll">
+      <div class="diagram-large" id="detail-diagram"></div>
+      <div class="toggle-row"><label class="switch"><input type="checkbox" id="show-photo"><span></span> Show photo</label></div>
+      <div class="panel row2">
+        <div class="field"><span class="label">Grade</span><button class="grade-big" id="detail-grade">—</button></div>
+        <div class="field"><span class="label">Status</span>
+          <div class="seg" id="detail-sent"><button data-v="1">Sent</button><button data-v="0">Project</button></div>
+        </div>
+      </div>
+      <div class="panel">
+        <span class="label">Route color</span>
+        <div class="chips" id="detail-colors"></div>
+      </div>
+      <div class="panel">
+        <span class="label">Wall angle</span>
+        <div class="chips" id="detail-angles"></div>
+      </div>
+      <div class="panel">
+        <label class="field"><span class="label">Date</span><input type="date" id="detail-date"></label>
+      </div>
+      <div class="panel">
+        <label class="field"><span class="label">Note</span><input type="text" id="detail-note" maxlength="140" placeholder="Optional"></label>
+      </div>
+      <div class="panel actions">
+        <button class="btn" id="detail-edit-holds">Edit holds</button>
+        <button class="btn danger" id="detail-delete">Delete climb</button>
+      </div>
+      <div class="bottom-space"></div>
+    </div>
+  </section>
+
+  <!-- STATS -->
+  <section id="view-stats" class="view">
+    <header class="topbar">
+      <button class="text-btn" id="stats-back">‹ Back</button>
+      <h2>Stats</h2>
+      <span class="spacer"></span>
+    </header>
+    <div class="scroll" id="stats-body"></div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="view-settings" class="view">
+    <header class="topbar">
+      <button class="text-btn" id="settings-back">‹ Back</button>
+      <h2>Settings</h2>
+      <span class="spacer"></span>
+    </header>
+    <div class="scroll">
+      <div class="panel">
+        <span class="label">Grade range per color</span>
+        <p class="small muted">Each color covers exactly 3 V-grades. Changing a range only affects climbs logged after the change.</p>
+        <div id="range-list" class="range-list"></div>
+      </div>
+      <div class="panel">
+        <span class="label">Backup</span>
+        <p class="small muted">Export saves every climb and photo in one .json file. Import adds climbs from a backup.</p>
+        <div class="actions">
+          <button class="btn" id="btn-export">Export</button>
+          <button class="btn" id="btn-import">Import</button>
+          <input type="file" id="import-input" accept=".json,application/json" hidden>
+        </div>
+        <p class="small muted" id="storage-info"></p>
+      </div>
+      <div class="panel"><p class="small muted">Chalk Log keeps everything on this device. No account, no server.</p></div>
+      <div class="bottom-space"></div>
+    </div>
+  </section>
+</div>
+
+<!-- sheets -->
+<div class="sheet-backdrop" id="sheet-backdrop" hidden></div>
+<div class="sheet" id="sheet" hidden><div class="sheet-handle"></div><div id="sheet-body"></div></div>
+<div class="toast" id="toast" hidden></div>
+
+<script src="js/util.js"></script>
+<script src="js/db.js"></script>
+<script src="js/exif.js"></script>
+<script src="js/detect.js"></script>
+<script src="js/grade.js"></script>
+<script src="js/diagram.js"></script>
+<script src="js/editor.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

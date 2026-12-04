@@ -1,0 +1,379 @@
+// Step-based end-to-end test, injected into the running app page by tools/cdp.cs.
+(() => {
+  const C = window.__chalk;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const q = s => document.querySelector(s);
+  const qa = s => [...document.querySelectorAll(s)];
+  async function waitFor(fn, ms = 8000) { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await sleep(50); } throw new Error('timeout waiting'); }
+  function click(el) { if (typeof el === 'string') el = q(el); if (!el) throw new Error('no element'); el.click(); }
+  function tapAt(x, y) {
+    const cv = q('#editor-canvas');
+    const o = { clientX: x, clientY: y, pointerId: 7, pointerType: 'touch', isPrimary: true, bubbles: true };
+    cv.dispatchEvent(new PointerEvent('pointerdown', o));
+    cv.dispatchEvent(new PointerEvent('pointerup', o));
+  }
+  const tapImg = (nx, ny) => { const [x, y] = C.Editor.toScreen(nx, ny); tapAt(x, y); };
+  async function setFile(input, file) { const dt = new DataTransfer(); dt.items.add(file); input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true })); }
+
+  // ---------- synthetic wall photos ----------
+  const HOLD_RGB = {
+    purple: [130, 70, 200], blue: [40, 100, 210], green: [40, 160, 70], yellow: [235, 195, 30], orange: [240, 120, 30],
+    red: [205, 35, 45], pink: [235, 100, 165], teal: [20, 165, 155], black: [28, 28, 30], white: [238, 238, 232],
+  };
+  function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+  function makeWall(seed, W = 1200, H = 1600, perColor = 9) {
+    const R = rng(seed);
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    // textured gray wall
+    const img = g.createImageData(W, H);
+    for (let i = 0; i < W * H; i++) {
+      const n = (R() - 0.5) * 26 + (((i % W) / 37 | 0) % 2 ? 3 : -3);
+      img.data[i * 4] = 152 + n; img.data[i * 4 + 1] = 149 + n; img.data[i * 4 + 2] = 143 + n; img.data[i * 4 + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    g.strokeStyle = 'rgba(60,60,60,.35)'; g.lineWidth = 3;
+    for (let x = 300; x < W; x += 300) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke(); }
+    for (let y = 400; y < H; y += 400) { g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+    g.fillStyle = 'rgba(40,40,40,.5)';
+    for (let y = 50; y < H; y += 100) for (let x = 50; x < W; x += 100) { g.beginPath(); g.arc(x, y, 4, 0, 7); g.fill(); }
+    // a big wooden volume (not a hold color)
+    g.fillStyle = 'rgb(196,170,128)'; g.beginPath(); g.moveTo(820, 980); g.lineTo(1150, 900); g.lineTo(1180, 1250); g.lineTo(860, 1300); g.closePath(); g.fill();
+    // a huge teal volume (should be dropped as too big)
+    g.fillStyle = 'rgb(20,160,150)'; g.beginPath(); g.moveTo(60, 120); g.lineTo(420, 80); g.lineTo(440, 420); g.lineTo(90, 440); g.closePath(); g.fill();
+    const truth = [], placed = [{ x: 250, y: 260, r: 230 }, { x: 1000, y: 1100, r: 220 }];
+    for (const color of Object.keys(HOLD_RGB)) {
+      let k = 0, guard = 0;
+      while (k < perColor && guard++ < 4000) {
+        const r = 16 + R() * 30, x = 60 + R() * (W - 120), y = 60 + R() * (H - 120);
+        if (placed.some(p => Math.hypot(p.x - x, p.y - y) < p.r + r + 26)) continue;
+        placed.push({ x, y, r }); truth.push({ color, x, y, r }); k++;
+        const [cr, cg, cb] = HOLD_RGB[color];
+        g.beginPath();
+        const n = 11, ph = R() * 6;
+        for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2, rr = r * (0.72 + 0.5 * R()) * (1 + 0.15 * Math.sin(a * 2 + ph)); const px = x + Math.cos(a) * rr * 1.15, py = y + Math.sin(a) * rr * 0.9; i ? g.lineTo(px, py) : g.moveTo(px, py); }
+        g.closePath();
+        const grd = g.createLinearGradient(0, y - r, 0, y + r);
+        grd.addColorStop(0, `rgb(${cr},${cg},${cb})`); grd.addColorStop(1, `rgb(${cr * .72 | 0},${cg * .72 | 0},${cb * .72 | 0})`);
+        g.fillStyle = grd; g.fill();
+        g.fillStyle = 'rgba(35,30,30,.9)'; g.beginPath(); g.arc(x, y, 4, 0, 7); g.fill(); // bolt
+        if (R() < 0.4) { g.fillStyle = 'rgba(255,255,255,.35)'; for (let j = 0; j < 12; j++) { g.beginPath(); g.arc(x + (R() - .5) * r, y - r * .3 + (R() - .5) * r * .5, 1 + R() * 2.5, 0, 7); g.fill(); } }
+      }
+      // colored speckles/tape bits that must be ignored
+      const [cr, cg, cb] = HOLD_RGB[color];
+      g.fillStyle = `rgb(${cr},${cg},${cb})`;
+      for (let j = 0; j < 6; j++) { g.beginPath(); g.arc(R() * W, R() * H, 1.5 + R() * 1.5, 0, 7); g.fill(); }
+    }
+    // lighting gradient: bright top-left, dim bottom-right
+    g.globalCompositeOperation = 'multiply';
+    const lg = g.createLinearGradient(0, 0, W, H); lg.addColorStop(0, '#ffffff'); lg.addColorStop(1, '#a8a8a8');
+    g.fillStyle = lg; g.fillRect(0, 0, W, H);
+    g.globalCompositeOperation = 'source-over';
+    return { canvas: c, truth, W, H };
+  }
+
+  function evalDetection(holds, wall, color) {
+    const T = wall.truth.filter(t => t.color === color);
+    const near = (h, t) => Math.hypot(h.cx * wall.W - t.x, h.cy * wall.H - t.y) < t.r * 1.3 + 6;
+    const found = T.filter(t => holds.some(h => near(h, t))).length;
+    const good = holds.filter(h => T.some(t => near(h, t))).length;
+    return { truth: T.length, detected: holds.length, recall: +(found / T.length).toFixed(2), precision: holds.length ? +(good / holds.length).toFixed(2) : 0 };
+  }
+  async function wallFile(wall, scale = 2, lastModified = new Date(2025, 5, 15, 18, 30).getTime()) {
+    const c = document.createElement('canvas'); c.width = wall.W * scale; c.height = wall.H * scale;
+    c.getContext('2d').drawImage(wall.canvas, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+    return new File([blob], 'IMG_0001.jpg', { type: 'image/jpeg', lastModified });
+  }
+
+  let W1;
+  const T = window.__T || (window.__T = {});
+  const steps = [
+    ['boot', async () => {
+      await waitFor(() => q('#timeline .empty') || q('#timeline .card'));
+      const reg = await Promise.race([navigator.serviceWorker.ready, sleep(8000).then(() => null)]);
+      return { ok: !!reg && !!q('link[rel=apple-touch-icon]') && !!q('link[rel=manifest]'), info: { sw: !!reg, empty: !!q('#timeline .empty') } };
+    }],
+    ['detection-synthetic', async () => {
+      const results = {}, save = {};
+      let ok = true;
+      for (const seed of [11, 29, 47]) {
+        const wall = makeWall(seed);
+        if (seed === 11) save['wall-11.jpg'] = wall.canvas.toDataURL('image/jpeg', 0.9);
+        if (seed === 29) save['wall-29.jpg'] = wall.canvas.toDataURL('image/jpeg', 0.9);
+        const ctx = C.Detect.prepare(wall.canvas);
+        for (const color of Object.keys(HOLD_RGB)) {
+          const t = wall.truth.find(t => t.color === color);
+          const sm = C.Detect.sample(ctx, (t.x + t.r * 0.3) / wall.W, (t.y + t.r * 0.25) / wall.H);
+          const holds = C.Detect.findHolds(ctx, sm, 0.5);
+          const r = evalDetection(holds, wall, color);
+          results[`${seed}-${color}`] = `${r.detected}/${r.truth} R${r.recall} P${r.precision}`;
+          if (r.recall < 0.85 || r.precision < 0.85) ok = false;
+        }
+      }
+      return { ok, info: results, save };
+    }],
+    ['set-ranges', async () => {
+      click('#btn-settings');
+      await waitFor(() => q('#view-settings.active'));
+      const set = (c, v) => { const s = q(`select[data-color=${c}]`); s.value = String(v); s.dispatchEvent(new Event('change')); };
+      set('purple', 3); await sleep(80); set('green', 1); await sleep(80); set('yellow', 0); await sleep(80); set('red', 5); await sleep(80);
+      const r = C.state.ranges;
+      const stored = await C.DB.getKV('ranges');
+      return { ok: r.purple.at(-1).low === 3 && r.green.at(-1).low === 1 && stored.red.at(-1).low === 5, info: Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v.at(-1).low])) };
+    }],
+    ['add-photo', async () => {
+      click('#settings-back');
+      W1 = makeWall(11); T.wall = true;
+      await setFile(q('#file-input'), await wallFile(W1));
+      await waitFor(() => q('#view-add.active') && q('#color-chips .chip'));
+      const chips = qa('#color-chips .chip').map(b => b.dataset.color);
+      return { ok: chips.join() === 'purple,green,yellow,red' && q('#add-date').value === '2025-06-15', info: { chips, date: q('#add-date').value } };
+    }],
+    ['detect-purple', async () => {
+      click('#color-chips [data-color=purple]');
+      const t = W1.truth.filter(t => t.color === 'purple');
+      const target = t[0];
+      tapImg((target.x + target.r * 0.3) / W1.W, (target.y + 4 + target.r * 0.25) / W1.H);
+      await waitFor(() => !q('#editor-tools').hidden && C.Editor.holds.length);
+      const holds = C.Editor.holds, r = evalDetection(holds, W1, 'purple');
+      const start = holds.find(h => h.role === 'start'), top = holds.find(h => h.role === 'top');
+      const lowest = Math.max(...holds.map(h => h.cy)), highest = Math.min(...holds.map(h => h.cy));
+      T.t0 = performance.now();
+      return { ok: r.recall >= 0.9 && r.precision >= 0.9 && start.cy === lowest && top.cy === highest, info: { ...r, count: q('#hold-count').textContent } };
+    }],
+    ['tap-to-fix', async () => {
+      const t0 = performance.now();
+      const n0 = C.Editor.holds.length;
+      const victim = C.Editor.holds.find(h => !h.role);
+      tapImg(victim.cx, victim.cy);
+      const afterRemove = C.Editor.holds.length;
+      click('#undo-btn');
+      const afterUndo = C.Editor.holds.length;
+      // add: tap a yellow hold (region grow), and an empty wall spot (circle fallback or grow)
+      const y = W1.truth.find(t => t.color === 'yellow');
+      tapImg(y.x / W1.W, y.y / W1.H + 6 / W1.H);
+      const added = C.Editor.holds.at(-1);
+      const addedOk = Math.hypot(added.cx * W1.W - y.x, added.cy * W1.H - y.y) < y.r * 1.3 && added.area > 0.0002 && added.area < 0.01;
+      tapImg(0.97, 0.5);
+      const afterAdd2 = C.Editor.holds.length;
+      click('#undo-btn'); click('#undo-btn');
+      // change start to another hold, then back to auto by undo
+      click('#mode-seg [data-mode=start]');
+      const other = [...C.Editor.holds].sort((a, b) => b.cy - a.cy)[1];
+      tapImg(other.cx, other.cy);
+      const starts = C.Editor.holds.filter(h => h.role === 'start').length;
+      click('#mode-seg [data-mode=top]');
+      const secondTop = [...C.Editor.holds].sort((a, b) => a.cy - b.cy)[1];
+      tapImg(secondTop.cx, secondTop.cy);
+      const topOk = secondTop.role === 'top' && C.Editor.holds.filter(h => h.role === 'top').length === 1;
+      click('#undo-btn'); click('#undo-btn');
+      click('#mode-seg [data-mode=holds]');
+      const ms = Math.round(performance.now() - t0);
+      return { ok: afterRemove === n0 - 1 && afterUndo === n0 && addedOk && afterAdd2 === n0 + 2 && C.Editor.holds.length === n0 && starts === 2 && topOk,
+        info: { n0, afterRemove, afterUndo, addedArea: added.area, addedCircle: !!added.circle, afterAdd2, starts, topOk, ms } };
+    }],
+    ['details-and-save', async () => {
+      click('#angle-chips [data-angle=overhang]');
+      click('#sent-seg [data-v="0"]');
+      const note = q('#add-note'); note.value = 'Heel hook at the top'; note.dispatchEvent(new Event('input'));
+      const gtxt = q('#add-grade').textContent;
+      const g = C.state.draft.grade;
+      click('#add-save');
+      await waitFor(() => q('#view-home.active') && q('#timeline .card'));
+      const climbs = await C.DB.allClimbs();
+      const c = climbs[0];
+      const photo = await C.DB.getPhoto(c.id);
+      const bmp = await createImageBitmap(photo);
+      T.firstId = c.id;
+      return { ok: climbs.length === 1 && g >= 3 && g <= 5 && gtxt.startsWith('~V') && !c.sent && c.angle === 'overhang' && Math.max(bmp.width, bmp.height) === 1600 && c.date === '2025-06-15',
+        info: { grade: gtxt, photo: `${bmp.width}x${bmp.height}`, bytes: photo.size, holds: c.holds.length, features: c.features } };
+    }],
+    ['diagram-detail', async () => {
+      const card = q('#timeline .card');
+      const thumbPaths = card.querySelectorAll('.thumb svg path').length;
+      click(card);
+      await waitFor(() => q('#view-detail.active'));
+      const svg = q('#detail-diagram svg'), c = C.state.climbs[0];
+      const paths = svg.querySelectorAll('path').length, labels = [...svg.querySelectorAll('text')].map(t => t.textContent).sort().join('');
+      const vb = svg.viewBox.baseVal, ar = vb.width / vb.height;
+      return { ok: paths === c.holds.length && thumbPaths === c.holds.length && labels === 'ST' && Math.abs(ar - 1200 / 1600) < 0.01, info: { paths, labels, ar: ar.toFixed(3) } };
+    }],
+    ['show-photo', async () => {
+      const cb = q('#show-photo'); cb.checked = true; cb.dispatchEvent(new Event('change'));
+      const img = await waitFor(() => q('#detail-diagram img'));
+      await img.decode();
+      const ok = img.naturalWidth === 1200;
+      return { ok, info: { w: img.naturalWidth } };
+    }],
+    ['grade-confirm-and-range-history', async () => {
+      const cb = q('#show-photo'); cb.checked = false; cb.dispatchEvent(new Event('change'));
+      click('#detail-grade');
+      await waitFor(() => q('.grade-grid'));
+      const inRange = qa('.grade-grid button.in').map(b => b.textContent).join();
+      click('.grade-grid [data-g="5"]');
+      await waitFor(() => q('#detail-grade').textContent === 'V5');
+      await C.setRange('purple', 4); // later range change must not affect this climb
+      await C.refresh();
+      const c = (await C.DB.allClimbs())[0];
+      return { ok: inRange === 'V3,V4,V5' && c.grade === 5 && c.confirmed && c.rangeLow === 3 && !q('#timeline .card .grade').classList.contains('est'), info: { inRange, grade: c.grade, rangeLow: c.rangeLow, currentPurple: C.state.ranges.purple.map(r => r.low) } };
+    }],
+    ['grade-estimation-unit', async () => {
+      const G = C.Grade;
+      const mk = (n, gap, size) => Array.from({ length: n }, (_, i) => ({ cx: 0.5 + (i % 2 ? gap / 2 : -gap / 2) * 0.75, cy: 0.9 - i * gap, area: size * size }));
+      const easy = G.features(mk(14, 0.05, 0.06), 3, 4, 'slab');
+      const mid = G.features(mk(9, 0.09, 0.04), 3, 4, 'vertical');
+      const hard = G.features(mk(6, 0.15, 0.025), 3, 4, 'roof');
+      const e = G.estimate(easy, 'blue', 2, []), m = G.estimate(mid, 'blue', 2, []), h = G.estimate(hard, 'blue', 2, []);
+      const steep = G.estimate(G.features(mk(9, 0.09, 0.04), 3, 4, 'roof'), 'blue', 2, []);
+      // nearest-neighbour once 3+ confirmed climbs exist
+      const conf = [
+        { id: 'a', color: 'blue', confirmed: true, grade: 4, rangeLow: 2, features: easy },
+        { id: 'b', color: 'blue', confirmed: true, grade: 4, rangeLow: 2, features: G.features(mk(13, 0.055, 0.058), 3, 4, 'slab') },
+        { id: 'c', color: 'blue', confirmed: true, grade: 2, rangeLow: 2, features: hard },
+      ];
+      const k = G.estimate(G.features(mk(14, 0.052, 0.06), 3, 4, 'slab'), 'blue', 2, conf);
+      const two = G.estimate(easy, 'blue', 2, conf.slice(0, 2));
+      const all = [e, m, h, steep, k].every(x => x.grade >= 2 && x.grade <= 4);
+      return { ok: all && e.grade === 2 && m.grade === 3 && h.grade === 4 && steep.grade >= m.grade && k.method === 'knn' && k.grade === 4 && two.method === 'rules',
+        info: { easy: e.grade, mid: m.grade, hard: h.grade, steep: steep.grade, knn: `${k.method} V${k.grade}`, scores: [e.score, m.score, h.score] } };
+    }],
+    ['edit-holds', async () => {
+      click('#detail-edit-holds');
+      await waitFor(() => q('#view-add.active') && C.Editor.holds.length);
+      const n0 = C.Editor.holds.length;
+      const v = C.Editor.holds.find(h => !h.role);
+      tapImg(v.cx, v.cy);
+      click('#add-save');
+      await waitFor(() => q('#view-detail.active'));
+      const c = (await C.DB.allClimbs())[0];
+      return { ok: c.holds.length === n0 - 1 && q('#detail-diagram svg').querySelectorAll('path').length === n0 - 1 && c.grade === 5 && c.confirmed, info: { before: n0, after: c.holds.length } };
+    }],
+    ['timeline-years', async () => {
+      click('#detail-back');
+      const base = (await C.DB.allClimbs())[0];
+      const photo = await (await C.DB.getPhoto(base.id)).arrayBuffer();
+      const dates = ['2023-04-02', '2023-11-20', '2024-02-14', '2024-02-28', '2024-09-09', '2025-01-05', '2026-03-17', '2026-11-30', '2026-11-02'];
+      const cols = ['green', 'yellow', 'red', 'purple', 'green', 'red', 'yellow', 'green', 'purple'];
+      for (let i = 0; i < dates.length; i++) {
+        const id = 'fake' + i, low = C.state.ranges[cols[i]].at(-1).low;
+        const c = { ...base, id, date: dates[i], color: cols[i], rangeLow: low, confirmed: false, sent: i % 3 !== 0, created: Date.now() + i };
+        c.features = C.Grade.features(c.holds, c.imgW, c.imgH, c.angle);
+        const est = C.Grade.estimate(c.features, c.color, low, []);
+        c.grade = est.grade;
+        await C.DB.putClimb(c); await C.DB.putPhoto(id, photo, 'image/jpeg');
+      }
+      await C.refresh();
+      const years = qa('.year-head').map(e => e.textContent);
+      const months2026 = qa('#year-2026 .month-head').map(e => e.textContent);
+      const novCards = [...q('#year-2026').querySelectorAll('.card')].slice(0, 2).map(c => c.dataset.id);
+      const sticky = getComputedStyle(q('.year-head')).position;
+      const railYears = qa('#year-rail button').map(b => b.textContent);
+      const tl = q('#timeline'); tl.scrollTop = 0;
+      click('#year-rail [data-y="2023"]'); await sleep(900);
+      const scrolled = tl.scrollTop > 200;
+      const visibleHead = document.elementFromPoint(100, tl.getBoundingClientRect().top + 20)?.closest('.year')?.dataset.year;
+      return { ok: years.join() === '2026,2025,2024,2023' && months2026.join() === 'November,March' && novCards.join() === 'fake7,fake8' && sticky === 'sticky' && railYears.length === 4 && scrolled && !q('#year-rail').hidden,
+        info: { years, months2026, novCards, sticky, railYears, scrollTop: tl.scrollTop, visibleHead } };
+    }],
+    ['filters', async () => {
+      click('#btn-filter');
+      await waitFor(() => q('#sheet:not([hidden]) [data-c=green]'));
+      click('#sheet [data-c=green]');
+      const greens = C.state.climbs.filter(c => c.color === 'green').length;
+      const shown = qa('#timeline .card').length;
+      click('#sheet [data-s=sent]');
+      const shownSent = qa('#timeline .card').length;
+      const expectSent = C.state.climbs.filter(c => c.color === 'green' && c.sent).length;
+      click('#sheet [data-a=clear]');
+      const g = C.state.climbs.find(c => c.grade != null).grade;
+      click(`#sheet [data-g="${g}"]`);
+      const byGrade = qa('#timeline .card').length, expectGrade = C.state.climbs.filter(c => c.grade === g).length;
+      click('#sheet [data-a=done]');
+      const dot = !q('#btn-filter .dot').hidden;
+      q('#clear-filter').click();
+      return { ok: shown === greens && shownSent === expectSent && byGrade === expectGrade && dot && qa('#timeline .card').length === C.state.climbs.length,
+        info: { greens, shown, shownSent, expectSent, grade: g, byGrade, expectGrade } };
+    }],
+    ['stats', async () => {
+      click('#btn-stats');
+      await waitFor(() => q('#chart-hardest'));
+      const pts = q('#chart-hardest').querySelectorAll('circle').length;
+      const bars = q('#chart-months').querySelectorAll('rect').length / 2;
+      const rows = q('#chart-grades').querySelectorAll('text').length / 2;
+      const kpi = q('.kpi b').textContent;
+      return { ok: pts >= 4 && bars === 12 && rows >= 2 && kpi === String(C.state.climbs.length), info: { pts, bars, rows, kpi } };
+    }],
+    ['export-import', async () => {
+      click('#stats-back');
+      const data = await C.exportData();
+      const n = data.climbs.length, json = JSON.stringify(data);
+      const firstPhotoLen = data.climbs.find(c => c.id === T.firstId).photo.length;
+      await C.DB.clearAll(); C.state.ranges = {};
+      await C.refresh();
+      const emptyAfterClear = !!q('#timeline .empty');
+      click('#btn-settings');
+      await setFile(q('#import-input'), new File([json], 'chalk-log-backup.json', { type: 'application/json' }));
+      await waitFor(async () => (await C.DB.allClimbs()).length === n);
+      const back = await C.DB.allClimbs();
+      const ph = await C.DB.getPhoto(T.firstId);
+      const ranges = await C.DB.getKV('ranges');
+      click('#settings-back');
+      return { ok: emptyAfterClear && back.length === n && ph && ph.size > 10000 && ranges.purple.at(-1).low === 4 && qa('#timeline .card').length === n,
+        info: { n, jsonKB: Math.round(json.length / 1024), firstPhotoLen, restored: back.length, photoBytes: ph && ph.size } };
+    }],
+    ['delete-with-confirm', async () => {
+      const n = C.state.climbs.length;
+      click(`#timeline .card[data-id="fake0"]`);
+      await waitFor(() => q('#view-detail.active'));
+      click('#detail-delete');
+      await waitFor(() => q('#sheet:not([hidden]) [data-a=yes]'));
+      click('#sheet [data-a=no]');
+      await sleep(100);
+      const still = (await C.DB.allClimbs()).length === n;
+      click('#detail-delete');
+      await waitFor(() => q('#sheet:not([hidden]) [data-a=yes]'));
+      click('#sheet [data-a=yes]');
+      await waitFor(() => q('#view-home.active'));
+      const after = (await C.DB.allClimbs()).length;
+      return { ok: still && after === n - 1 && !(await C.DB.getPhoto('fake0')), info: { before: n, after } };
+    }],
+    ['dark-mode', async () => ({ ok: true, action: 'dark', info: 'screenshot follows' })],
+    ['dark-detail', async () => {
+      click('#timeline .card'); await waitFor(() => q('#view-detail.active'));
+      const bg = getComputedStyle(document.body).backgroundColor;
+      return { ok: bg === 'rgb(28, 27, 26)', info: { bg }, action: 'light' };
+    }],
+    ['go-offline', async () => {
+      click('#detail-back');
+      T.count = C.state.climbs.length;
+      sessionStorage.setItem('count', String(C.state.climbs.length));
+      return { ok: !!navigator.serviceWorker.controller, info: { controlled: !!navigator.serviceWorker.controller }, action: 'offline-reload' };
+    }],
+    ['offline-loaded', async () => {
+      await waitFor(() => q('#timeline .card'));
+      const n = qa('#timeline .card').length;
+      const icon = await fetch('icons/apple-touch-icon.png').then(r => r.ok).catch(() => false);
+      return { ok: n === Number(sessionStorage.getItem('count')) && navigator.onLine === false && icon && !!getComputedStyle(q('.fab')).backgroundColor, info: { cards: n, online: navigator.onLine, icon } };
+    }],
+    ['offline-add-climb', async () => {
+      const w = makeWall(47);
+      await setFile(q('#file-input'), await wallFile(w, 1, 0));
+      await waitFor(() => q('#view-add.active') && q('#color-chips .chip'));
+      click('#color-chips [data-color=green]');
+      const t = w.truth.find(t => t.color === 'green');
+      tapImg((t.x + t.r * 0.3) / w.W, (t.y + t.r * 0.25) / w.H);
+      await waitFor(() => C.Editor.holds.length);
+      const r = evalDetection(C.Editor.holds, w, 'green');
+      click('#add-save');
+      await waitFor(() => q('#view-home.active'));
+      return { ok: C.state.climbs.length === Number(sessionStorage.getItem('count')) + 1 && r.recall >= 0.85, info: r };
+    }],
+  ];
+  window.__steps = steps;
+  window.__runStep = async i => {
+    const [name, fn] = steps[i];
+    try { const r = await fn(); return { name, ok: !!r.ok, info: r.info ?? null, action: r.action, save: r.save }; }
+    catch (e) { return { name, ok: false, info: String(e && e.stack || e) }; }
+  };
+})();
