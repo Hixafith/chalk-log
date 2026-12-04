@@ -257,7 +257,8 @@ function updateHint() {
   else if (m === 'sample') h.innerHTML = `Tap one ${cn} hold on the photo.`;
   else if (m === 'start') h.innerHTML = 'Tap the start hold(s) — up to two.';
   else if (m === 'top') h.innerHTML = 'Tap the top hold.';
-  else h.innerHTML = 'Tap a hold to remove it · tap the wall to add one · pinch to zoom.';
+  else if (m === 'draw') h.innerHTML = 'Trace around a hold with one finger. Tracing over a wrong outline redraws it. Two fingers zoom.';
+  else h.innerHTML = 'Tap a hold to remove it · tap the wall to add one · wrong shape? use <b>Draw</b> · pinch to zoom.';
 }
 Editor.onSample = (nx, ny) => {
   const d = state.draft;
@@ -330,7 +331,7 @@ $('#add-save').onclick = async () => {
     estimateFor(d);
     const climb = {
       id: d.id, date: d.date, color: d.color, angle: d.angle, sent: d.sent, note: d.note.trim(),
-      holds: d.holds.map(h => ({ id: h.id, pts: h.pts, cx: h.cx, cy: h.cy, area: h.area, ...(h.role ? { role: h.role } : {}), ...(h.circle ? { circle: true } : {}) })),
+      holds: d.holds.map(h => ({ id: h.id, pts: h.pts, cx: h.cx, cy: h.cy, area: h.area, ...(h.role ? { role: h.role } : {}), ...(h.circle ? { circle: true } : {}), ...(h.drawn ? { drawn: true } : {}) })),
       imgW: d.imgW, imgH: d.imgH, sample: d.sample, tol: d.tol,
       grade: d.grade, confirmed: d.confirmed, rangeLow: d.rangeLow, method: d.method, features: d.features,
       created: d.created || Date.now(), updated: Date.now(),

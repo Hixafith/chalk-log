@@ -7,6 +7,7 @@ const Editor = (() => {
   let cw = 0, ch = 0, s0 = 1, z = 1, ox = 0, oy = 0;
   const ptrs = new Map();
   let gesture = null;
+  let lasso = null; // screen-space points of a finger trace in draw mode
   const api = { onSample: null, onChange: null };
 
   function init(c, w) {
@@ -86,14 +87,26 @@ const Editor = (() => {
       g.fillStyle = '#fff'; g.font = '800 14px -apple-system, Segoe UI, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillText(h.role === 'start' ? 'S' : 'T', x, y + 1);
     }
+    drawLasso();
+  }
+  function drawLasso() {
+    if (!lasso || lasso.length < 2) return;
+    const hex = (COLORS[color] || COLORS.gray).hex;
+    g.beginPath(); lasso.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y));
+    g.lineJoin = g.lineCap = 'round';
+    g.strokeStyle = 'rgba(255,255,255,0.95)'; g.lineWidth = 6; g.stroke();
+    g.strokeStyle = color === 'white' ? '#333' : hex; g.lineWidth = 3; g.stroke();
   }
 
   function local(e) { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
   function down(e) {
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointers in tests */ }
     ptrs.set(e.pointerId, local(e));
-    if (ptrs.size === 1) gesture = { tap: true, t: performance.now(), start: local(e), ox, oy };
-    else if (ptrs.size === 2) {
+    if (ptrs.size === 1) {
+      gesture = { tap: true, t: performance.now(), start: local(e), ox, oy };
+      if (mode === 'draw') lasso = [local(e)];
+    } else if (ptrs.size === 2) {
+      if (lasso) { lasso = null; draw(); } // a second finger means pinch, not trace
       const [a, b] = [...ptrs.values()];
       gesture = { tap: false, pinch: true, d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, z, c: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], ox, oy };
     }
@@ -108,6 +121,10 @@ const Editor = (() => {
       const ix = (gesture.c[0] - gesture.ox) / (s0 * gesture.z), iy = (gesture.c[1] - gesture.oy) / (s0 * gesture.z);
       z = nz; ox = c[0] - ix * scale(); oy = c[1] - iy * scale();
       clampView(); draw();
+    } else if (ptrs.size === 1 && lasso) {
+      const p = local(e), last = lasso[lasso.length - 1];
+      if (Math.hypot(p[0] - last[0], p[1] - last[1]) >= 2) { lasso.push(p); draw(); }
+      if (Math.hypot(p[0] - gesture.start[0], p[1] - gesture.start[1]) > 10) gesture.tap = false;
     } else if (ptrs.size === 1) {
       const p = local(e), dx = p[0] - gesture.start[0], dy = p[1] - gesture.start[1];
       if (Math.hypot(dx, dy) > 10) gesture.tap = false;
@@ -117,6 +134,12 @@ const Editor = (() => {
   function up(e) {
     const p = ptrs.get(e.pointerId);
     ptrs.delete(e.pointerId);
+    if (lasso && ptrs.size === 0) {
+      const L = lasso; lasso = null;
+      if (gesture && !gesture.tap) finishLasso(L);
+      else { draw(); toast('Trace around the hold with your finger'); }
+      gesture = null; return;
+    }
     if (gesture && gesture.tap && ptrs.size === 0 && performance.now() - gesture.t < 600 && p) tap(p[0], p[1]);
     if (ptrs.size === 0) gesture = null;
   }
@@ -179,6 +202,47 @@ const Editor = (() => {
     draw(); changed(true);
   }
 
+  // Turn a finger trace into a hold. It replaces any hold it covers, keeping that hold's start/top role.
+  function finishLasso(L) {
+    const tooSmall = () => { draw(); toast('Too small. Trace all the way around the hold'); };
+    let len = 0; const cum = [0];
+    for (let i = 1; i < L.length; i++) { len += Math.hypot(L[i][0] - L[i - 1][0], L[i][1] - L[i - 1][1]); cum.push(len); }
+    const xs = L.map(p => p[0]), ys = L.map(p => p[1]);
+    if (L.length < 4 || len < 30 || Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) < 6) return tooSmall();
+    // resample evenly along the trace, then smooth lightly
+    const n = clamp(Math.round(len / 6), 12, 48), R = [];
+    for (let k = 0, j = 0; k < n; k++) {
+      const d = len * k / n;
+      while (j < L.length - 2 && cum[j + 1] < d) j++;
+      const t = clamp((d - cum[j]) / ((cum[j + 1] - cum[j]) || 1), 0, 1);
+      R.push([L[j][0] + (L[j + 1][0] - L[j][0]) * t, L[j][1] + (L[j + 1][1] - L[j][1]) * t]);
+    }
+    const pts = R.map((_, i) => {
+      let x = 0, y = 0;
+      for (let o = -1; o <= 1; o++) { const p = R[(i + o + n) % n]; x += p[0]; y += p[1]; }
+      const [nx, ny] = toImg(x / 3, y / 3);
+      return [+clamp(nx, 0, 1).toFixed(4), +clamp(ny, 0, 1).toFixed(4)];
+    });
+    // centroid and area in normalized image units
+    let A = 0, cx = 0, cy = 0;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const f = pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1];
+      A += f; cx += (pts[j][0] + pts[i][0]) * f; cy += (pts[j][1] + pts[i][1]) * f;
+    }
+    A /= 2;
+    if (Math.abs(A) < 1e-6) return tooSmall();
+    const hold = { id: uid(), pts, cx: +(cx / (6 * A)).toFixed(4), cy: +(cy / (6 * A)).toFixed(4), area: +Math.abs(A).toFixed(6), drawn: true };
+    const replaced = holds.filter(h => inside(hold, h.cx, h.cy) || inside(h, hold.cx, hold.cy));
+    snapshot();
+    const role = replaced.some(h => h.role === 'top') ? 'top' : replaced.some(h => h.role === 'start') ? 'start' : undefined;
+    if (role) hold.role = role;
+    holds = holds.filter(h => !replaced.includes(h));
+    holds.push(hold);
+    autoRoles();
+    draw(); changed(true);
+    toast(replaced.length ? 'Hold redrawn' : 'Hold added');
+  }
+
   // Fill in missing start/top: lowest hold starts, highest is top.
   function autoRoles(force) {
     if (force) holds.forEach(h => h.role = undefined);
@@ -201,7 +265,7 @@ const Editor = (() => {
 
   return Object.defineProperties(api, Object.getOwnPropertyDescriptors({
     init, load, draw, undo, detect, resetZoom, layout,
-    setMode(m) { mode = m; },
+    setMode(m) { mode = m; if (lasso) { lasso = null; draw(); } },
     get mode() { return mode; },
     setColor(c) { color = c; draw(); },
     setSample(sm) { sample = sm; },

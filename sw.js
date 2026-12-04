@@ -1,5 +1,5 @@
 // Chalk Log service worker: cache-first app shell so the app works fully offline.
-const VERSION = 'chalk-log-v1';
+const VERSION = 'chalk-log-v2';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/util.js', 'js/db.js', 'js/exif.js', 'js/detect.js', 'js/grade.js', 'js/diagram.js', 'js/editor.js', 'js/app.js',

@@ -13,6 +13,14 @@
     cv.dispatchEvent(new PointerEvent('pointerup', o));
   }
   const tapImg = (nx, ny) => { const [x, y] = C.Editor.toScreen(nx, ny); tapAt(x, y); };
+  // drag one finger around a circle of radius r (screen px) centred on an image point
+  function traceImg(nx, ny, r, steps = 40) {
+    const cv = q('#editor-canvas'), [x0, y0] = C.Editor.toScreen(nx, ny);
+    const at = i => ({ clientX: x0 + Math.cos(i / steps * 2 * Math.PI) * r, clientY: y0 + Math.sin(i / steps * 2 * Math.PI) * r * 0.8, pointerId: 8, pointerType: 'touch', isPrimary: true, bubbles: true });
+    cv.dispatchEvent(new PointerEvent('pointerdown', at(0)));
+    for (let i = 1; i <= steps; i++) cv.dispatchEvent(new PointerEvent('pointermove', at(i)));
+    cv.dispatchEvent(new PointerEvent('pointerup', at(steps)));
+  }
   async function setFile(input, file) { const dt = new DataTransfer(); dt.items.add(file); input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true })); }
 
   // ---------- synthetic wall photos ----------
@@ -244,10 +252,29 @@
       const n0 = C.Editor.holds.length;
       const v = C.Editor.holds.find(h => !h.role);
       tapImg(v.cx, v.cy);
+      // redraw: trace around the top hold in Draw mode; it replaces that hold and keeps its T role
+      click('#mode-seg [data-mode=draw]');
+      const drawHint = q('#editor-hint').textContent.includes('Trace');
+      const top = C.Editor.holds.find(h => h.role === 'top'), nTop = C.Editor.holds.length;
+      tapImg(top.cx, top.cy); // a tap in draw mode changes nothing
+      const tapNoop = C.Editor.holds.length === nTop && C.Editor.holds.includes(top);
+      traceImg(top.cx, top.cy, 26);
+      const drawn = C.Editor.holds.find(h => h.drawn);
+      const redrawOk = C.Editor.holds.length === nTop && !C.Editor.holds.includes(top) && drawn && drawn.role === 'top' &&
+        Math.hypot(drawn.cx - top.cx, (drawn.cy - top.cy)) < 0.02 && drawn.pts.length >= 12 && drawn.area > 0;
+      click('#undo-btn');
+      const undoOk = C.Editor.holds.some(h => h.id === top.id) && !C.Editor.holds.some(h => h.drawn);
+      traceImg(top.cx, top.cy, 26);
+      // draw a brand-new hold on empty wall
+      traceImg(0.06, 0.94, 18);
+      const added = C.Editor.holds.length === nTop + 1;
+      click('#mode-seg [data-mode=holds]');
       click('#add-save');
       await waitFor(() => q('#view-detail.active'));
       const c = (await C.DB.allClimbs())[0];
-      return { ok: c.holds.length === n0 - 1 && q('#detail-diagram svg').querySelectorAll('path').length === n0 - 1 && c.grade === 5 && c.confirmed, info: { before: n0, after: c.holds.length } };
+      const paths = q('#detail-diagram svg').querySelectorAll('path').length;
+      return { ok: drawHint && tapNoop && redrawOk && undoOk && added && c.holds.length === n0 && c.holds.filter(h => h.drawn).length === 2 && paths === n0 && c.grade === 5 && c.confirmed,
+        info: { before: n0, after: c.holds.length, drawHint, tapNoop, redrawOk, undoOk, added, paths, drawn: drawn && { cx: drawn.cx, cy: drawn.cy, top: [top.cx, top.cy], n: drawn.pts.length } } };
     }],
     ['timeline-years', async () => {
       click('#detail-back');
