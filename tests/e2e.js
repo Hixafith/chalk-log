@@ -136,6 +136,61 @@
     g.globalCompositeOperation = 'source-over';
     return { canvas: c, truth, W, H };
   }
+  // Bouldering Project style: small arrow tags in the route colour beside the start holds, pointing at them.
+  // Red route of 7 holds; arrows point at two holds that are NOT the lowest (so "lowest = start" would be wrong).
+  function makeArrowWall(seed, W = 1200, H = 1600) {
+    const R = rng(seed);
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    const img = g.createImageData(W, H);
+    for (let i = 0; i < W * H; i++) { const k = (R() - 0.5) * 20; img.data[i * 4] = 118 + k; img.data[i * 4 + 1] = 126 + k; img.data[i * 4 + 2] = 130 + k; img.data[i * 4 + 3] = 255; }
+    g.putImageData(img, 0, 0);
+    g.fillStyle = 'rgba(25,25,28,.8)';
+    for (let y = 40; y < H; y += 80) for (let x = 40; x < W; x += 80) { g.beginPath(); g.arc(x, y, 4, 0, 7); g.fill(); }
+    const blob = (x, y, r, col) => {
+      g.beginPath(); const n = 11, ph = R() * 6;
+      for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2, rr = r * (0.8 + 0.35 * R()) * (1 + 0.12 * Math.sin(a * 2 + ph)); const px = x + Math.cos(a) * rr * 1.15, py = y + Math.sin(a) * rr * 0.9; i ? g.lineTo(px, py) : g.moveTo(px, py); }
+      g.closePath();
+      const grd = g.createLinearGradient(0, y - r, 0, y + r); grd.addColorStop(0, `rgb(${col})`); grd.addColorStop(1, `rgb(${col.map(v => v * 0.75 | 0)})`);
+      g.fillStyle = grd; g.fill();
+      g.fillStyle = 'rgba(30,25,25,.9)'; g.beginPath(); g.arc(x, y, 5, 0, 7); g.fill();
+    };
+    // arrow tag: an arrowhead with a short tail, tip toward the hold
+    const arrow = (hx, hy, hr, ang, col) => {
+      const d = hr * 2.0, L = hr * 0.85, w = hr * 0.6;
+      const bx = hx + Math.cos(ang) * d, by = hy + Math.sin(ang) * d; // centre of the tag
+      const ux = -Math.cos(ang), uy = -Math.sin(ang), px = -uy, py = ux; // u: toward the hold
+      const tip = [bx + ux * L * 0.55, by + uy * L * 0.55], back = [bx - ux * L * 0.45, by - uy * L * 0.45];
+      g.fillStyle = `rgb(${col})`; g.beginPath();
+      g.moveTo(...tip);
+      g.lineTo(back[0] + px * w / 2, back[1] + py * w / 2);
+      g.lineTo(back[0] + ux * L * 0.18, back[1] + uy * L * 0.18);
+      g.lineTo(back[0] - px * w / 2, back[1] - py * w / 2);
+      g.closePath(); g.fill();
+      return { x: bx, y: by };
+    };
+    const RED = [205, 40, 45], BLUE = [40, 95, 205];
+    const reds = [], blues = [], placed = [];
+    const free = (x, y, r, pad = 60) => x > r + 40 && y > r + 40 && x < W - r - 40 && y < H - r - 40 && !placed.some(p => Math.hypot(p.x - x, p.y - y) < p.r + r + pad);
+    // route from bottom to top
+    for (let k = 0, guard = 0; k < 7 && guard < 5000; guard++) {
+      const r = 40 + R() * 22, y = H - 140 - k * 190 - R() * 60, x = 150 + R() * (W - 300);
+      if (!free(x, y, r * 2.6)) continue;
+      placed.push({ x, y, r: r * 2.6 }); reds.push({ x, y, r }); k++;
+    }
+    for (let k = 0, guard = 0; k < 6 && guard < 5000; guard++) {
+      const r = 35 + R() * 20, x = 80 + R() * (W - 160), y = 80 + R() * (H - 160);
+      if (!free(x, y, r * 2.6)) continue;
+      placed.push({ x, y, r: r * 2.6 }); blues.push({ x, y, r }); k++;
+    }
+    reds.forEach(h => blob(h.x, h.y, h.r, RED)); blues.forEach(h => blob(h.x, h.y, h.r, BLUE));
+    // starts: the 2nd and 3rd lowest red holds, arrows from different sides
+    const starts = [reds[1], reds[2]];
+    const angs = [Math.PI * 0.25 + R() * 0.4, Math.PI * 0.75 + R() * 0.4];
+    const arrows = starts.map((h, i) => arrow(h.x, h.y, h.r, angs[i], RED));
+    arrow(blues[0].x, blues[0].y, blues[0].r, Math.PI * 0.5, BLUE); // other routes have arrows too
+    return { canvas: c, W, H, reds, blues, starts, arrows };
+  }
   // intersection-over-union of each truth hold with the detected outline nearest it
   function shapeIoU(holds, wall) {
     const g = wall.canvas.getContext('2d');
@@ -218,14 +273,44 @@
       }
       return { ok, info, save };
     }],
-    ['set-ranges', async () => {
+    ['start-arrows', async () => {
+      const info = {}, save = {};
+      let ok = true;
+      for (const seed of [3, 14, 27]) {
+        const wall = makeArrowWall(seed);
+        if (seed === 3) save['wall-arrows.jpg'] = wall.canvas.toDataURL('image/jpeg', 0.9);
+        const ctx = C.Detect.prepare(wall.canvas);
+        const t = wall.reds[4];
+        const holds = C.Detect.findHolds(ctx, C.Detect.sample(ctx, (t.x + t.r * 0.3) / wall.W, (t.y + t.r * 0.2) / wall.H), 0.5);
+        const at = (h, p) => Math.hypot(h.cx * wall.W - p.x, h.cy * wall.H - p.y) < p.r * 1.3;
+        const starts = holds.filter(h => h.role === 'start');
+        const startsOk = starts.length === 2 && wall.starts.every(s => starts.some(h => at(h, s)));
+        const arrowsOk = holds.arrows.length === 2 && !holds.some(h => wall.arrows.some(a => Math.hypot(h.cx * wall.W - a.x, h.cy * wall.H - a.y) < 25));
+        const countOk = holds.length === wall.reds.length && wall.reds.every(r => holds.some(h => at(h, r)));
+        info[seed] = { holds: holds.length, truth: wall.reds.length, arrows: holds.arrows.length, startsOk, arrowsOk };
+        if (!(startsOk && arrowsOk && countOk)) ok = false;
+      }
+      return { ok, info, save };
+    }],
+    ['abp-ranges', async () => {
+      // a fresh install comes with Bouldering Project's color grades
       click('#btn-settings');
       await waitFor(() => q('#view-settings.active'));
-      const set = (c, v) => { const s = q(`select[data-color=${c}]`); s.value = String(v); s.dispatchEvent(new Event('change')); };
-      set('purple', 3); await sleep(80); set('green', 1); await sleep(80); set('yellow', 0); await sleep(80); set('red', 5); await sleep(80);
-      const r = C.state.ranges;
+      const txt = c => C.rangeText(C.currentRange(c));
+      const preset = ['yellow', 'red', 'green', 'purple', 'orange', 'black', 'blue', 'pink', 'white', 'mint'].map(c => `${c} ${txt(c)}`).join(', ');
+      const presetOk = preset === 'yellow V0, red V0–V2, green V1–V3, purple V2–V4, orange V3–V5, black V4–V6, blue V5–V7, pink V6–V8, white V8–V10, mint V11+'
+        && !C.currentRange('gray') && !C.currentRange('teal');
+      const set = (c, end, v) => { const s = q(`#range-list select[data-color=${c}][data-end=${end}]`); s.value = String(v); s.dispatchEvent(new Event('change')); };
+      // edit: green high -> V4, then reset everything to ABP
+      set('green', 'high', 4); await sleep(80);
+      const greenEdited = txt('green');
+      click('#range-list [data-a=abp]'); await sleep(150);
+      const greenReset = txt('green');
+      // the rest of this suite logs purple climbs as V3–V5: move purple's low end (span is kept)
+      set('purple', 'low', 3); await sleep(80);
       const stored = await C.DB.getKV('ranges');
-      return { ok: r.purple.at(-1).low === 3 && r.green.at(-1).low === 1 && stored.red.at(-1).low === 5, info: Object.fromEntries(Object.entries(r).map(([k, v]) => [k, v.at(-1).low])) };
+      return { ok: presetOk && greenEdited === 'V1–V4' && greenReset === 'V1–V3' && txt('purple') === 'V3–V5' && stored.purple.at(-1).high === 5 && q('#app-build').textContent.startsWith('Version'),
+        info: { preset, greenEdited, greenReset, purple: txt('purple') } };
     }],
     ['add-photo', async () => {
       click('#settings-back');
@@ -233,7 +318,7 @@
       await setFile(q('#file-input'), await wallFile(W1));
       await waitFor(() => q('#view-add.active') && q('#color-chips .chip'));
       const chips = qa('#color-chips .chip').map(b => b.dataset.color);
-      return { ok: chips.join() === 'purple,green,yellow,red' && q('#add-date').value === '2025-06-15', info: { chips, date: q('#add-date').value } };
+      return { ok: chips.join() === 'yellow,red,green,purple,orange,black,blue,pink,white,mint' &&q('#add-date').value === '2025-06-15', info: { chips, date: q('#add-date').value } };
     }],
     ['detect-purple', async () => {
       click('#color-chips [data-color=purple]');
@@ -340,8 +425,14 @@
       const k = G.estimate(G.features(mk(14, 0.052, 0.06), 3, 4, 'slab'), 'blue', 2, conf);
       const two = G.estimate(easy, 'blue', 2, conf.slice(0, 2));
       const all = [e, m, h, steep, k].every(x => x.grade >= 2 && x.grade <= 4);
-      return { ok: all && e.grade === 2 && m.grade === 3 && h.grade === 4 && steep.grade >= m.grade && k.method === 'knn' && k.grade === 4 && two.method === 'rules',
-        info: { easy: e.grade, mid: m.grade, hard: h.grade, steep: steep.grade, knn: `${k.method} V${k.grade}`, scores: [e.score, m.score, h.score] } };
+      // Bouldering Project spans: yellow is only V0, white V8–V10, mint V11+ (estimates V11–V13)
+      const abp = (f, c) => G.estimate(f, c, C.currentRange(c), []).grade;
+      const spans = { yellow: [abp(easy, 'yellow'), abp(hard, 'yellow')], white: [abp(easy, 'white'), abp(mid, 'white'), abp(hard, 'white')], mint: [abp(easy, 'mint'), abp(hard, 'mint')] };
+      const spansOk = spans.yellow.join() === '0,0' && spans.white.join() === '8,9,10' && spans.mint.join() === '11,13';
+      // an older climb saved with only rangeLow still reads as a 3-grade range
+      const oldText = C.rangeText(C.climbRange({ rangeLow: 3 }));
+      return { ok: all && spansOk && oldText === 'V3–V5' && e.grade === 2 && m.grade === 3 && h.grade === 4 && steep.grade >= m.grade && k.method === 'knn' && k.grade === 4 && two.method === 'rules',
+        info: { easy: e.grade, mid: m.grade, hard: h.grade, steep: steep.grade, knn: `${k.method} V${k.grade}`, spans, oldText, scores: [e.score, m.score, h.score] } };
     }],
     ['edit-holds', async () => {
       click('#detail-edit-holds');

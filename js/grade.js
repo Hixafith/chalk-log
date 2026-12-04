@@ -1,5 +1,5 @@
 'use strict';
-// Grade estimation inside a color's 3-grade range.
+// Grade estimation inside a color's grade range (any width).
 const Grade = (() => {
   // Raw route features from holds (normalized coords) and image aspect.
   function features(holds, imgW, imgH, angle) {
@@ -29,9 +29,16 @@ const Grade = (() => {
 
   function score(f) { return vector(f).reduce((s, v, i) => s + v * W[i], 0); }
 
-  // estimate({features, color, rangeLow}, allClimbs) -> {grade, offset, method}
-  function estimate(f, color, rangeLow, climbs, excludeId) {
-    if (rangeLow == null) return { grade: null, offset: null, method: 'none' };
+  // Difficulty score 0..1 -> position 0..1 inside the color's range. Piecewise so a 3-grade range splits at the
+  // tuned cut points 0.34 / 0.62; wider or narrower ranges (V0 only, V8–V10, ...) scale the same curve.
+  const position = sc => sc < 0.34 ? sc / 0.34 * 0.25 : sc < 0.62 ? 0.25 + (sc - 0.34) / 0.28 * 0.5 : 0.75 + clamp((sc - 0.62) / 0.38, 0, 1) * 0.25;
+
+  // estimate(features, color, range {low, high} | low, allClimbs) -> {grade, offset, method}
+  function estimate(f, color, range, climbs, excludeId) {
+    if (typeof range === 'number') range = { low: range, high: range + 2 };
+    if (!range || range.low == null) return { grade: null, offset: null, method: 'none' };
+    const low = range.low, span = Math.max(0, (range.high ?? low + 2) - low);
+    if (span === 0) return { grade: low, offset: 0, method: 'rules' };
     const conf = climbs.filter(c => c.color === color && c.confirmed && c.grade != null && c.rangeLow != null && c.features && c.id !== excludeId);
     const v = vector(f);
     if (conf.length >= 3) {
@@ -41,12 +48,12 @@ const Grade = (() => {
       }).sort((a, b) => a.d - b.d).slice(0, 3);
       let ws = 0, acc = 0;
       for (const s of scored) { const w = 1 / (s.d + 0.05); ws += w; acc += w * s.off; }
-      const off = clamp(Math.round(acc / ws), 0, 2);
-      return { grade: rangeLow + off, offset: off, method: 'knn', n: conf.length };
+      const off = clamp(Math.round(acc / ws), 0, span);
+      return { grade: low + off, offset: off, method: 'knn', n: conf.length };
     }
     const sc = score(f);
-    const off = sc < 0.34 ? 0 : sc < 0.62 ? 1 : 2;
-    return { grade: rangeLow + off, offset: off, method: 'rules', score: +sc.toFixed(3) };
+    const off = clamp(Math.round(position(sc) * span), 0, span);
+    return { grade: low + off, offset: off, method: 'rules', score: +sc.toFixed(3) };
   }
 
   return { features, vector, score, estimate };

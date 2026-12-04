@@ -403,9 +403,56 @@ const Detect = (() => {
       if (a < MIN_AREA || a > MAX_AREA) continue;
       const bw = c.x1 - c.x0 + 1, bh = c.y1 - c.y0 + 1;
       if (c.area / (bw * bh) < 0.18) continue; // stringy noise (tape lines, edges)
-      holds.push(holdFrom(c, lab, W, H));
+      const h = holdFrom(c, lab, W, H);
+      if (a <= 0.0025) h._shape = tipShape(c, lab, W);
+      holds.push(h);
     }
-    return holds;
+    const arrows = findArrows(holds, W, H);
+    holds.forEach(h => delete h._shape);
+    const out = holds.filter(h => !arrows.some(a => a.hold === h));
+    out.arrows = arrows.map(({ hold, target }) => ({ pts: hold.pts, cx: hold.cx, cy: hold.cy, target: target.id }));
+    return out;
+  }
+
+  // Start arrows (Bouldering Project style): small tags in the route colour beside a start hold, pointing at it.
+  // An arrow is a route-coloured blob much smaller than the hold next to it, clearly pointed, whose tip points
+  // at that hold. Arrows are taken out of the hold list and their holds become the start (up to two).
+  // Pixel-level shape of a small blob: its tip (farthest pixel from the centre) and how lopsided it is toward
+  // the tip. An arrowhead's centre sits near its wide back, so the tip is ~1.3-2x farther than the back after cleanup; round and
+  // oval holds are symmetric (~1x). Measured on pixels because smoothing rounds a small tip off.
+  function tipShape(c, lab, W) {
+    const px = [];
+    for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (lab[y * W + x] === c.label) px.push(x, y);
+    let tipD = 0, tx = 0, ty = 0;
+    for (let i = 0; i < px.length; i += 2) { const d = Math.hypot(px[i] - c.cx, px[i + 1] - c.cy); if (d > tipD) { tipD = d; tx = px[i]; ty = px[i + 1]; } }
+    if (!tipD) return null;
+    const ux = (tx - c.cx) / tipD, uy = (ty - c.cy) / tipD;
+    let back = 0;
+    for (let i = 0; i < px.length; i += 2) back = Math.max(back, -((px[i] - c.cx) * ux + (px[i + 1] - c.cy) * uy));
+    return { ux, uy, tipD, asym: tipD / Math.max(0.5, back) };
+  }
+  function findArrows(holds, W, H) {
+    const rad = h => Math.sqrt(h.area * W * H / Math.PI);
+    const found = [];
+    for (const a of holds) {
+      const s = a._shape;
+      if (!s || s.asym < 1.22) continue; // not an arrowhead (with the checks below, which it must point at)
+      const ax = a.cx * W, ay = a.cy * H, { ux, uy, tipD } = s;
+      let best = null, bestD = Infinity;
+      for (const h of holds) {
+        if (h === a || h.area < 3.3 * a.area) continue; // the hold must be much bigger than the arrow
+        const vx = h.cx * W - ax, vy = h.cy * H - ay, d = Math.hypot(vx, vy);
+        if (d > 2.5 * rad(h) + 2.5 * tipD) continue;
+        if ((vx * ux + vy * uy) / d < Math.cos(35 * Math.PI / 180)) continue; // not in front of the tip
+        if (d < bestD) { best = h; bestD = d; }
+      }
+      if (best) found.push({ hold: a, target: best });
+    }
+    // a hold can't be both an arrow and a target; at most two start holds
+    const ok = found.filter(f => !found.some(g => g.hold === f.target));
+    const targets = [...new Set(ok.map(f => f.target))].sort((p, q) => q.cy - p.cy).slice(0, 2);
+    holds.forEach(h => { if (targets.includes(h)) h.role = 'start'; });
+    return ok.filter(f => targets.includes(f.target));
   }
 
   // Add a hold at a normalized tap point: use a nearby color-mask component, else region-grow, else a circle.

@@ -5,6 +5,7 @@ A bouldering log for iPhone. Snap the wall, pick the route color, tap one of its
 - Installable PWA: open the site in Safari → Share → **Add to Home Screen**. Works offline after the first load.
 - Everything stays on the phone (IndexedDB). Back up with Settings → Export / Import.
 - Plain HTML/CSS/JS, no build step.
+- Set up for Bouldering Project (ABP): colors come pre-set to its grades (yellow V0, red V0–2, green V1–3, purple V2–4, orange V3–5, black V4–6, blue V5–7, pink V6–8, white V8–10, mint V11+), and the small route-colored arrow tags beside a climb's hand-start holds set the start automatically.
 
 ## Develop / test
 

@@ -8,6 +8,7 @@ const Editor = (() => {
   const ptrs = new Map();
   let gesture = null;
   let lasso = null; // screen-space points of a finger trace in draw mode
+  let arrows = [];  // start arrows found by detection (shown, not saved)
   const api = { onSample: null, onChange: null };
 
   function init(c, w) {
@@ -26,7 +27,7 @@ const Editor = (() => {
     dctx = Detect.prepare(img);
     holds = (opts.holds || []).map(h => ({ ...h }));
     color = opts.color || null; sample = opts.sample || null; tol = opts.tol ?? 0.5;
-    undoStack = []; z = 1;
+    undoStack = []; z = 1; arrows = [];
     layout(); draw(); changed(false);
   }
 
@@ -78,6 +79,12 @@ const Editor = (() => {
       g.lineJoin = 'round';
       g.strokeStyle = 'rgba(255,255,255,0.95)'; g.lineWidth = 5; g.stroke();
       g.strokeStyle = color === 'white' ? '#333' : hex; g.lineWidth = 2.5; g.stroke();
+    }
+    // start arrows: dashed outline so it's clear why S went where it did
+    for (const a of arrows) {
+      const P = a.pts.map(([x, y]) => toScr(x, y));
+      g.beginPath(); P.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath();
+      g.setLineDash([4, 3]); g.strokeStyle = 'rgba(255,255,255,0.95)'; g.lineWidth = 2.5; g.stroke(); g.setLineDash([]);
     }
     for (const h of holds) {
       if (!h.role) continue;
@@ -253,8 +260,10 @@ const Editor = (() => {
   }
 
   function detect() {
-    holds = Detect.findHolds(dctx, sample, tol);
-    autoRoles(true);
+    const found = Detect.findHolds(dctx, sample, tol);
+    arrows = found.arrows || [];
+    holds = [...found];
+    autoRoles(); // starts already come from arrows when there are any; fills in the rest
     draw(); changed(true);
   }
 
@@ -275,6 +284,7 @@ const Editor = (() => {
     set holds(h) { holds = h; draw(); },
     get sample() { return sample; },
     get tol() { return tol; },
+    get arrows() { return arrows; },
     pushUndo: snapshot,
     toScreen(nx, ny) { const r = canvas.getBoundingClientRect(); const [x, y] = toScr(nx, ny); return [r.left + x, r.top + y]; },
   }));

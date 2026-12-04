@@ -1,6 +1,6 @@
 'use strict';
 // Chalk Log app controller.
-const APP_BUILD = 4; // shown in Settings; bump with sw.js VERSION
+const APP_BUILD = 5; // shown in Settings; bump with sw.js VERSION
 const state = {
   climbs: [],
   ranges: {},          // color -> [{low, since}]  (dated history; last entry is current)
@@ -36,26 +36,58 @@ function show(view) {
 function swatch(c) { return `<span class="swatch" style="background:${COLORS[c].hex}"></span>`; }
 
 /* ---------- ranges ---------- */
-function currentLow(color) {
+// A range is {low, high, open}. Ranges are dated: each color keeps a history, and each climb snapshots the
+// range it was logged under (rangeLow/rangeHigh/rangeOpen). Old data without high spans 3 grades.
+const normRange = r => (r == null || r.low == null ? null : { low: r.low, high: r.high ?? r.low + 2, open: !!r.open });
+function currentRange(color) {
   const h = state.ranges[color];
-  return h && h.length ? h[h.length - 1].low : null;
+  return h && h.length ? normRange(h[h.length - 1]) : null;
 }
-function rangeText(low) { return low == null ? 'not set' : `V${low}–V${low + 2}`; }
-async function setRange(color, low) {
+const currentLow = color => currentRange(color)?.low ?? null;
+function climbRange(c) { return c.rangeLow == null ? null : normRange({ low: c.rangeLow, high: c.rangeHigh, open: c.rangeOpen }); }
+function snapRange(c, r) { c.rangeLow = r ? r.low : null; c.rangeHigh = r ? r.high : null; c.rangeOpen = r ? r.open : false; }
+function rangeText(r) {
+  if (typeof r === 'number') r = normRange({ low: r });
+  if (!r) return 'not set';
+  return r.open ? `V${r.low}+` : r.low === r.high ? `V${r.low}` : `V${r.low}–V${r.high}`;
+}
+async function setRange(color, low, high, open = false) {
   const h = state.ranges[color] || (state.ranges[color] = []);
-  if ((h.length ? h[h.length - 1].low : null) === low) return;
-  h.push({ low, since: Date.now() });
+  const next = low == null ? null : { low, high: Math.max(low, high ?? low + 2), open: !!open };
+  const cur = currentRange(color);
+  if (JSON.stringify(cur) === JSON.stringify(next)) return;
+  h.push(next ? { ...next, since: Date.now() } : { low: null, since: Date.now() });
   await DB.setKV('ranges', state.ranges);
 }
+async function applyABP() {
+  for (const c of COLOR_NAMES) { const r = ABP_RANGES[c]; await setRange(c, r ? r.low : null, r?.high, r?.open); }
+}
 function rangeListHTML() {
-  const opts = low => `<option value="">Not set</option>` + Array.from({ length: MAX_GRADE - 1 }, (_, i) => `<option value="${i}" ${low === i ? 'selected' : ''}>V${i}–V${i + 2}</option>`).join('');
-  return COLOR_NAMES.map(c => `<div class="range-row">${swatch(c)}<span class="name">${c}</span><select data-color="${c}" aria-label="${c} grade range">${opts(currentLow(c))}</select></div>`).join('');
+  const g = (v, sel) => `<option value="${v}" ${sel ? 'selected' : ''}>V${v}</option>`;
+  return COLOR_NAMES.map(c => {
+    const r = currentRange(c);
+    const lows = `<option value="">Not used</option>` + Array.from({ length: MAX_GRADE + 1 }, (_, i) => g(i, r && r.low === i)).join('');
+    const highs = r ? Array.from({ length: MAX_GRADE + 1 - r.low }, (_, i) => g(r.low + i, !r.open && r.high === r.low + i)).join('') + `<option value="open" ${r.open ? 'selected' : ''}>V${r.low}+</option>` : '';
+    return `<div class="range-row">${swatch(c)}<span class="name">${c}</span>
+      <select data-color="${c}" data-end="low" aria-label="${c} lowest grade">${lows}</select>
+      ${r ? `<span class="to">to</span><select data-color="${c}" data-end="high" aria-label="${c} highest grade">${highs}</select>` : ''}</div>`;
+  }).join('') + `<div class="actions"><button class="btn" data-a="abp">Reset to Bouldering Project grades</button></div>`;
 }
 function bindRangeList(root) {
+  const rerender = () => { root.innerHTML = rangeListHTML(); bindRangeList(root); };
   root.querySelectorAll('select[data-color]').forEach(s => s.onchange = async () => {
-    await setRange(s.dataset.color, s.value === '' ? null : Number(s.value));
-    toast(`${cap(s.dataset.color)}: ${rangeText(currentLow(s.dataset.color))}`);
+    const c = s.dataset.color, r = currentRange(c);
+    if (s.dataset.end === 'low') {
+      const low = s.value === '' ? null : Number(s.value);
+      const span = r ? r.high - r.low : 2;
+      await setRange(c, low, low == null ? null : Math.min(MAX_GRADE, low + span), r?.open);
+    } else if (s.value === 'open') await setRange(c, r.low, Math.min(MAX_GRADE, r.low + 2), true);
+    else await setRange(c, r.low, Number(s.value), false);
+    toast(`${cap(c)}: ${rangeText(currentRange(c))}`);
+    rerender();
   });
+  const abp = root.querySelector('[data-a=abp]');
+  if (abp) abp.onclick = async () => { await applyABP(); toast('Bouldering Project grades set'); rerender(); };
 }
 
 /* ---------- grading ---------- */
@@ -64,14 +96,15 @@ function estimateFor(c) {
   const f = Grade.features(c.holds, c.imgW, c.imgH, c.angle);
   c.features = f;
   if (c.confirmed) return;
-  const e = Grade.estimate(f, c.color, c.rangeLow, state.climbs, c.id);
+  const e = Grade.estimate(f, c.color, climbRange(c), state.climbs, c.id);
   c.grade = e.grade; c.method = e.method;
 }
 function gradePicker(c) {
-  const low = c.rangeLow;
+  const r = climbRange(c);
+  const inR = g => r && g >= r.low && (r.open ? true : g <= r.high);
   const btns = Array.from({ length: MAX_GRADE + 1 }, (_, g) =>
-    `<button data-g="${g}" class="${low != null && g >= low && g <= low + 2 ? 'in' : ''} ${c.confirmed && c.grade === g ? 'cur' : ''}">V${g}</button>`).join('');
-  return openSheet(`<h3>Grade</h3><p>${low != null ? `${cap(c.color)} is ${rangeText(low)}. ` : ''}Tap the real grade to confirm it — Chalk Log learns from confirmed climbs.</p>
+    `<button data-g="${g}" class="${inR(g) ? 'in' : ''} ${c.confirmed && c.grade === g ? 'cur' : ''}">V${g}</button>`).join('');
+  return openSheet(`<h3>Grade</h3><p>${r ? `${cap(c.color)} is ${rangeText(r)}. ` : ''}Tap the real grade to confirm it — Chalk Log learns from confirmed climbs.</p>
     <div class="grade-grid">${btns}</div>
     <div class="actions"><button class="btn" data-a="est">Use estimate</button><button class="btn" data-a="cancel">Cancel</button></div>`,
     (el, close) => {
@@ -199,7 +232,7 @@ $('#file-input').onchange = async e => {
     state.draft = {
       id: uid(), isNew: true, photoBuf: p.buf, photoType: p.type, imgW: p.w, imgH: p.h,
       date: p.date, angle: 'vertical', sent: true, note: '', color: null, sample: null, tol: 0.5,
-      holds: [], confirmed: false, grade: null, rangeLow: null,
+      holds: [], confirmed: false, grade: null, rangeLow: null, rangeHigh: null, rangeOpen: false,
     };
     await openEditor(await imageFromBuf(p.buf, p.type));
   } catch (err) { console.error(err); toast(err.message || 'Could not open that photo'); }
@@ -231,13 +264,13 @@ function renderColorChips() {
   const withRange = COLOR_NAMES.filter(c => currentLow(c) != null);
   let list = withRange.length ? withRange : COLOR_NAMES;
   if (d.color && !list.includes(d.color)) list = [...list, d.color];
-  $('#color-chips').innerHTML = list.map(c => `<button class="chip ${d.color === c ? 'on' : ''}" data-color="${c}">${swatch(c)}${cap(c)}${currentLow(c) != null ? `<span class="range">${rangeText(currentLow(c))}</span>` : ''}</button>`).join('');
+  $('#color-chips').innerHTML = list.map(c => `<button class="chip ${d.color === c ? 'on' : ''}" data-color="${c}">${swatch(c)}${cap(c)}${currentRange(c) ? `<span class="range">${rangeText(currentRange(c))}</span>` : ''}</button>`).join('');
 }
 $('#color-chips').addEventListener('click', e => {
   const b = e.target.closest('[data-color]'); if (!b) return;
   const d = state.draft;
   d.color = b.dataset.color;
-  d.rangeLow = (!d.isNew && d.origColor === d.color) ? d.origRangeLow : currentLow(d.color);
+  snapRange(d, (!d.isNew && d.origColor === d.color) ? d.origRange : currentRange(d.color));
   Editor.setColor(d.color);
   renderColorChips();
   Editor.setMode('sample');
@@ -245,10 +278,10 @@ $('#color-chips').addEventListener('click', e => {
   updateDraftGrade();
 });
 $('#edit-colors').onclick = async () => {
-  await openSheet(`<h3>Route colors</h3><p>Set a 3-grade range for each color your gym uses. Only those colors show up when you log a climb.</p><div class="range-list">${rangeListHTML()}</div><div class="actions" style="margin-top:14px"><button class="btn primary" data-a="done">Done</button></div>`,
+  await openSheet(`<h3>Route colors</h3><p>The grade range for each color at your gym. Only colors with a range show up when you log a climb.</p><div class="range-list">${rangeListHTML()}</div><div class="actions" style="margin-top:14px"><button class="btn primary" data-a="done">Done</button></div>`,
     (el, close) => { bindRangeList(el); el.querySelector('[data-a=done]').onclick = () => close(); });
   const d = state.draft;
-  if (d && d.color) { d.rangeLow = (!d.isNew && d.origColor === d.color) ? d.origRangeLow : currentLow(d.color); updateDraftGrade(); }
+  if (d && d.color) { snapRange(d, (!d.isNew && d.origColor === d.color) ? d.origRange : currentRange(d.color)); updateDraftGrade(); }
   if (d) renderColorChips();
   renderSettings();
 };
@@ -274,6 +307,7 @@ Editor.onSample = (nx, ny) => {
     Editor.setMode('holds'); setMode('holds');
     showEditTools(true); updateHint();
     if (!Editor.holds.length) toast('No holds found — try a looser match or tap holds to add them');
+    else if (Editor.arrows.length) toast(`Start set from ${Editor.arrows.length} arrow${Editor.arrows.length === 1 ? '' : 's'}`);
   }, 30);
 };
 Editor.onChange = () => {
@@ -290,7 +324,7 @@ function updateDraftGrade() {
   const b = $('#add-grade');
   b.textContent = d.rangeLow == null && !d.confirmed ? 'Set range' : gradeText(d);
   b.classList.toggle('est', !d.confirmed);
-  $('#grade-why').textContent = d.confirmed ? 'confirmed' : d.rangeLow == null ? (d.color ? `no range for ${d.color}` : '') : d.method === 'knn' ? 'estimated from your confirmed climbs' : `estimated · ${d.color} ${rangeText(d.rangeLow)}`;
+  $('#grade-why').textContent = d.confirmed ? 'confirmed' : d.rangeLow == null ? (d.color ? `no range for ${d.color}` : '') : d.method === 'knn' ? 'estimated from your confirmed climbs' : `estimated · ${d.color} ${rangeText(climbRange(d))}`;
 }
 function setMode(m) { $$('#mode-seg button').forEach(b => b.classList.toggle('on', b.dataset.mode === m)); }
 $('#mode-seg').addEventListener('click', e => {
@@ -335,7 +369,7 @@ $('#add-save').onclick = async () => {
       id: d.id, date: d.date, color: d.color, angle: d.angle, sent: d.sent, note: d.note.trim(),
       holds: d.holds.map(h => ({ id: h.id, pts: h.pts, cx: h.cx, cy: h.cy, area: h.area, ...(h.role ? { role: h.role } : {}), ...(h.circle ? { circle: true } : {}), ...(h.drawn ? { drawn: true } : {}) })),
       imgW: d.imgW, imgH: d.imgH, sample: d.sample, tol: d.tol,
-      grade: d.grade, confirmed: d.confirmed, rangeLow: d.rangeLow, method: d.method, features: d.features,
+      grade: d.grade, confirmed: d.confirmed, rangeLow: d.rangeLow, rangeHigh: d.rangeHigh, rangeOpen: d.rangeOpen, method: d.method, features: d.features,
       created: d.created || Date.now(), updated: Date.now(),
     };
     if (d.isNew) await DB.putPhoto(climb.id, d.photoBuf, d.photoType);
@@ -391,15 +425,16 @@ $('#show-photo').onchange = async e => {
 };
 $('#detail-grade').onclick = async () => {
   const c = detailClimb();
-  if (c.rangeLow == null && !c.confirmed && currentLow(c.color) != null) c.rangeLow = currentLow(c.color);
+  if (c.rangeLow == null && !c.confirmed && currentRange(c.color)) snapRange(c, currentRange(c.color));
   if (await applyGradePick(c, await gradePicker(c))) saveDetail(c);
 };
 $('#detail-sent').addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (!b) return; const c = detailClimb(); c.sent = b.dataset.v === '1'; saveDetail(c); });
 $('#detail-colors').addEventListener('click', e => {
   const b = e.target.closest('[data-color]'); if (!b) return;
   const c = detailClimb(); if (c.color === b.dataset.color) return;
-  c.color = b.dataset.color; c.rangeLow = currentLow(c.color);
-  if (c.confirmed && c.rangeLow != null && (c.grade < c.rangeLow || c.grade > c.rangeLow + 2)) c.confirmed = false;
+  c.color = b.dataset.color; snapRange(c, currentRange(c.color));
+  const cr = climbRange(c);
+  if (c.confirmed && cr && (c.grade < cr.low || (!cr.open && c.grade > cr.high))) c.confirmed = false;
   estimateFor(c); saveDetail(c);
 });
 $('#detail-angles').addEventListener('click', e => {
@@ -419,7 +454,7 @@ $('#detail-edit-holds').onclick = async () => {
   const c = detailClimb();
   const blob = await DB.getPhoto(c.id);
   if (!blob) return toast('Photo not found');
-  state.draft = { ...JSON.parse(JSON.stringify(c)), isNew: false, origColor: c.color, origRangeLow: c.rangeLow };
+  state.draft = { ...JSON.parse(JSON.stringify(c)), isNew: false, origColor: c.color, origRange: climbRange(c) };
   await openEditor(await imageFromBuf(await blob.arrayBuffer(), blob.type));
 };
 
@@ -550,6 +585,8 @@ async function refresh() {
 async function boot() {
   Editor.init($('#editor-canvas'), $('#editor-wrap'));
   state.ranges = await DB.getKV('ranges', {});
+  // one-time: load Bouldering Project's color grades (older climbs keep the ranges they were logged with)
+  if (!(await DB.getKV('abpPreset'))) { await applyABP(); await DB.setKV('abpPreset', 1); }
   await refresh();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
@@ -569,5 +606,5 @@ async function boot() {
   $('#app-build').textContent = `Version ${APP_BUILD}`;
   document.documentElement.dataset.ready = '1';
 }
-window.__chalk = { state, DB, Editor, Detect, Grade, Diagram, refresh, exportData, importData, setRange, openDetail, renderStats, show };
+window.__chalk = { state, DB, Editor, Detect, Grade, Diagram, refresh, exportData, importData, setRange, applyABP, currentRange, rangeText, climbRange, openDetail, renderStats, show };
 boot();

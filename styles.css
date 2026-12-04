@@ -185,6 +185,9 @@ svg { display: block; }
 .range-row { display: flex; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 6px 8px 6px 14px; min-height: 54px; }
 .range-row .name { flex: 1; font-weight: 500; text-transform: capitalize; }
 .range-row select { font: inherit; font-size: 16px; min-height: 42px; border-radius: 10px; border: 1.5px solid var(--line); background: var(--bg); color: var(--ink); padding: 0 10px; }
+.range-row { gap: 8px; }
+.range-row .to { font-size: 14px; color: var(--muted); }
+.range-list .actions { margin-top: 6px; }
 
 /* stats */
 .stat-card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; margin: 14px 0; box-shadow: var(--shadow); }
