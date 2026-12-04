@@ -1,6 +1,6 @@
 'use strict';
 // Chalk Log app controller.
-const APP_BUILD = 5; // shown in Settings; bump with sw.js VERSION
+const APP_BUILD = 6; // shown in Settings; bump with sw.js VERSION
 const state = {
   climbs: [],
   ranges: {},          // color -> [{low, since}]  (dated history; last entry is current)

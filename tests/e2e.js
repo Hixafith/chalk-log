@@ -191,6 +191,64 @@
     arrow(blues[0].x, blues[0].y, blues[0].r, Math.PI * 0.5, BLUE); // other routes have arrows too
     return { canvas: c, W, H, reds, blues, starts, arrows };
   }
+  // Score detection on a real photo against a hand-drawn key (route holds painted green on a dark diagram the
+  // photo's shape). For a tap on each key hold: holds found (IoU > 0.5), mean IoU, extras, misses.
+  function evalRealPhoto(photo, key) {
+    const W = photo.width, H = photo.height;
+    const pc = document.createElement('canvas'); pc.width = W; pc.height = H; pc.getContext('2d').drawImage(photo, 0, 0);
+    const kc = document.createElement('canvas'); kc.width = W; kc.height = H; const kg = kc.getContext('2d'); kg.drawImage(key, 0, 0, W, H);
+    const kd = kg.getImageData(0, 0, W, H).data, lab = new Int32Array(W * H), truth = [];
+    const isKey = i => kd[i * 4 + 1] > kd[i * 4] + 40 && kd[i * 4 + 1] > kd[i * 4 + 2] + 40;
+    for (let i = 0; i < W * H; i++) {
+      if (!isKey(i) || lab[i]) continue;
+      const t = { px: [], k: truth.length + 1 }, st = [i]; lab[i] = t.k;
+      while (st.length) { const p = st.pop(); t.px.push(p); const x = p % W; for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) if (q >= 0 && q < W * H && !lab[q] && isKey(q)) { lab[q] = t.k; st.push(q); } }
+      if (t.px.length < 15) { t.px.forEach(p => lab[p] = -1); continue; }
+      t.cx = t.px.reduce((s, p) => s + p % W, 0) / t.px.length; t.cy = t.px.reduce((s, p) => s + (p / W | 0), 0) / t.px.length;
+      truth.push(t);
+    }
+    const ctx = C.Detect.prepare(pc);
+    // The key is drawn from a separate render, so it can sit a few px off the photo: shift it to best cover the
+    // photo's route-coloured (yellow-green) pixels before scoring.
+    {
+      const pd = pc.getContext('2d').getImageData(0, 0, W, H).data;
+      const isG = i => { const r = pd[i * 4], gg = pd[i * 4 + 1], b = pd[i * 4 + 2]; return (r + gg) / 2 - b > 22 && gg >= r - 12; };
+      const all = truth.flatMap(t => t.px); let best = [0, 0, -1];
+      for (let dy = -14; dy <= 14; dy++) for (let dx = -14; dx <= 14; dx++) {
+        let s = 0; for (const p of all) { const x = p % W + dx, y = (p / W | 0) + dy; if (x >= 0 && y >= 0 && x < W && y < H && isG(y * W + x)) s++; }
+        if (s > best[2]) best = [dx, dy, s];
+      }
+      const [dx, dy] = best; lab.fill(0);
+      for (const t of truth) { t.px = t.px.map(p => { const x = Math.min(W - 1, Math.max(0, p % W + dx)), y = Math.min(H - 1, Math.max(0, (p / W | 0) + dy)); return y * W + x; }); t.px.forEach(p => lab[p] = t.k); t.cx += dx; t.cy += dy; }
+      truth.shift = [dx, dy];
+    }
+    const g = pc.getContext('2d');
+    const raster = h => { const P = new Path2D(); h.pts.forEach(([x, y], i) => i ? P.lineTo(x * W, y * H) : P.moveTo(x * W, y * H)); P.closePath(); const s = new Set(); const xs = h.pts.map(p => p[0] * W), ys = h.pts.map(p => p[1] * H); for (let y = Math.floor(Math.min(...ys)); y <= Math.max(...ys); y++) for (let x = Math.floor(Math.min(...xs)); x <= Math.max(...xs); x++) if (x >= 0 && y >= 0 && x < W && y < H && g.isPointInPath(P, x + 0.5, y + 0.5)) s.add(y * W + x); return s; };
+    const runs = [];
+    let drawn = null;
+    for (const t of truth) {
+      // tap a pixel near the middle of the key hold, like a person would
+      const p = t.px.reduce((b, q) => Math.hypot(q % W - t.cx, (q / W | 0) - t.cy) < Math.hypot(b % W - t.cx, (b / W | 0) - t.cy) ? q : b, t.px[0]);
+      const sm = C.Detect.sample(ctx, (p % W) / W, (p / W | 0) / H);
+      const holds = C.Detect.findHolds(ctx, sm, 0.5);
+      const sets = [...holds, ...(holds.arrows || [])].map(raster); // a tag found as an arrow still counts as outlined
+      const ious = truth.map(tt => { const A = new Set(tt.px); let best = 0; for (const s of sets) { let i = 0; for (const q of s) if (A.has(q)) i++; const u = A.size + s.size - i; best = Math.max(best, u ? i / u : 0); } return best; });
+      const extras = sets.filter(s => { let hit = 0; for (const q of s) if (lab[q] > 0) hit++; return hit / s.size < 0.3; }).length;
+      runs.push({ tap: t.k, found: ious.filter(v => v > 0.5).length, mean: +(ious.reduce((a, b) => a + b, 0) / ious.length).toFixed(2), extras, n: holds.length, ious: ious.map(v => +v.toFixed(2)) });
+      if (!drawn || t.px.length > drawn.size) drawn = { size: t.px.length, holds };
+    }
+    // picture: photo with key (magenta) and the detected outlines from the tap on the biggest hold (cyan)
+    const oc = document.createElement('canvas'); oc.width = W * 2; oc.height = H; const og = oc.getContext('2d');
+    og.drawImage(photo, 0, 0); og.drawImage(photo, W, 0);
+    const od = og.getImageData(0, 0, W, H); for (let i = 0; i < W * H; i++) if (lab[i] > 0) { od.data[i * 4] = 255; od.data[i * 4 + 1] = 0; od.data[i * 4 + 2] = 255; } og.putImageData(od, 0, 0);
+    og.lineWidth = 2; og.strokeStyle = '#0ff';
+    for (const h of drawn.holds) { og.beginPath(); h.pts.forEach(([x, y], i) => i ? og.lineTo(W + x * W, y * H) : og.moveTo(W + x * W, y * H)); og.closePath(); og.stroke(); }
+    const meanFound = runs.reduce((s, r) => s + r.found, 0) / runs.length, meanIoU = runs.reduce((s, r) => s + r.mean, 0) / runs.length;
+    const meanExtras = runs.reduce((s, r) => s + r.extras, 0) / runs.length;
+    return { ok: meanFound >= truth.length - 1.5 && meanIoU >= 0.65 && meanExtras <= 2,
+      info: { truth: truth.length, shift: truth.shift, keys: truth.map(t => [t.cx | 0, t.cy | 0, t.px.length]), meanFound: +meanFound.toFixed(1), meanIoU: +meanIoU.toFixed(2), meanExtras: +meanExtras.toFixed(1), runs },
+      save: { 'real-photo.jpg': oc.toDataURL('image/jpeg', 0.92) } };
+  }
   // intersection-over-union of each truth hold with the detected outline nearest it
   function shapeIoU(holds, wall) {
     const g = wall.canvas.getContext('2d');
@@ -272,6 +330,16 @@
         }
       }
       return { ok, info, save };
+    }],
+    ['real-photo', async () => {
+      // A real ABP photo (green route) with a hand-drawn answer key. Kept out of git (tests/fixtures-local/);
+      // skipped when the files aren't there, e.g. against the live site.
+      const load = async u => { const r = await fetch(u); if (!r.ok) return null; return createImageBitmap(await r.blob()); };
+      const photo = await load('tests/fixtures-local/abp-green-photo.webp'), key = await load('tests/fixtures-local/abp-green-truth.png');
+      if (!photo || !key) return { ok: true, info: 'skipped: no local fixture' };
+      const res = evalRealPhoto(photo, key);
+      T.real = res;
+      return { ok: res.ok, info: res.info, save: res.save };
     }],
     ['start-arrows', async () => {
       const info = {}, save = {};

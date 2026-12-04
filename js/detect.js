@@ -40,27 +40,56 @@ const Detect = (() => {
       const ill = w > 20 ? boxSum(IV, x, y) / w : m1[i];
       rv[i] = vv[i] / Math.max(0.03, ill);
     }
-    return { W, H, h: hh, s: ss, v: vv, rv, rgb: d };
+    // CIE Lab: hue angle + chroma separate washed-out colours (olive green vs chalk vs pale mint) far better
+    // than HSV hue, which gets noisy as saturation drops.
+    const LL = new Float32Array(N), CC = new Float32Array(N), HAB = new Float32Array(N);
+    for (let i = 0, j = 0; i < N; i++, j += 4) { const [l, a, b] = rgbToLab(d[j], d[j + 1], d[j + 2]); LL[i] = l; CC[i] = Math.hypot(a, b); HAB[i] = (Math.atan2(b, a) * 180 / Math.PI + 360) % 360; }
+    return { W, H, h: hh, s: ss, v: vv, rv, rgb: d, L: LL, C: CC, hab: HAB };
+  }
+  const LIN = new Float32Array(256).map((_, v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+  function rgbToLab(r, g, b) {
+    r = LIN[r | 0]; g = LIN[g | 0]; b = LIN[b | 0];
+    const f = t => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+    const X = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.9505), Y = f(0.2126 * r + 0.7152 * g + 0.0722 * b), Z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.089);
+    return [116 * Y - 16, 500 * (X - Y), 200 * (Y - Z)];
   }
 
   // Average color around a normalized point; hue averaged as a vector.
   function sample(ctx, nx, ny, rad = 3) {
     const { W, H } = ctx;
     const px = Math.round(nx * (W - 1)), py = Math.round(ny * (H - 1));
-    let hx = 0, hy = 0, s = 0, v = 0, rv = 0, n = 0;
+    let hx = 0, hy = 0, s = 0, v = 0, rv = 0, n = 0, la = 0, lb = 0, ll = 0;
     for (let y = py - rad; y <= py + rad; y++) for (let x = px - rad; x <= px + rad; x++) {
       if (x < 0 || y < 0 || x >= W || y >= H) continue;
       const i = y * W + x, a = ctx.h[i] * Math.PI / 180;
       hx += Math.cos(a) * ctx.s[i]; hy += Math.sin(a) * ctx.s[i]; s += ctx.s[i]; v += ctx.v[i]; rv += ctx.rv[i]; n++;
+      const ha = ctx.hab[i] * Math.PI / 180; la += Math.cos(ha) * ctx.C[i]; lb += Math.sin(ha) * ctx.C[i]; ll += ctx.L[i];
     }
     let h = Math.atan2(hy, hx) * 180 / Math.PI; if (h < 0) h += 360;
-    return { h: Math.round(h * 10) / 10, s: +(s / n).toFixed(3), v: +(v / n).toFixed(3), rv: +(rv / n).toFixed(3) };
+    const hab = (Math.atan2(lb, la) * 180 / Math.PI + 360) % 360;
+    return { h: Math.round(h * 10) / 10, s: +(s / n).toFixed(3), v: +(v / n).toFixed(3), rv: +(rv / n).toFixed(3),
+      L: +(ll / n).toFixed(1), C: +(Math.hypot(la, lb) / n).toFixed(1), hab: +hab.toFixed(1) };
   }
 
   const hueDiff = (a, b) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
 
   // loose = the relaxed test used only to grow a hold outward from pixels that passed the strict test
   // (catches the parts of a hold that are shaded, tinted, dirty or highlighted).
+  // Lab test for a coloured route (needs a sample with Lab values). Hue tolerance is wider for dull colours,
+  // whose hue is noisy, and tighter for vivid ones (keeps purple off blue). Pixels much brighter than the
+  // tapped colour relative to their local wall (pale mint, chalk-white, windows) are not this colour.
+  function labMatcher(ctx, sm, t, loose) {
+    const { C, hab, rv, L } = ctx;
+    const hueTol = clamp(30 - 0.2 * sm.C, 12, 28) * (0.7 + 0.6 * t) * (loose ? 1.5 : 1);
+    const cMin = Math.max(loose ? 6 : 9, sm.C * (0.75 - 0.3 * t) * (loose ? 0.6 : 1));
+    const lMax = sm.L + (loose ? 22 : 12) + 6 * t; // much lighter = a paler colour (mint vs green), window, chalk
+    const bMax = sm.rv * ((loose ? 1.7 : 1.25) + 0.3 * t), bMin = sm.rv * (loose ? 0.3 : 0.42);
+    const ok = i => C[i] >= cMin && hueDiff(hab[i], sm.hab) <= hueTol && rv[i] <= bMax && rv[i] >= bMin && L[i] <= lMax;
+    // a pale tinted hold (cream, beige, pastel) brighter than the wall: its untinted parts belong to it too
+    if (loose && sm.C < 35 && sm.rv >= 1.15) { const thr = 1 + (sm.rv - 1) * 0.45; return i => ok(i) || (C[i] <= 10 && rv[i] >= thr); }
+    return ok;
+  }
+
   function matcher(sm, t, loose = false) {
     if (sm.s >= 0.2 && sm.v >= 0.18) {
       const L = loose ? 0.6 : 1;
@@ -83,8 +112,12 @@ const Detect = (() => {
     return (h, s, v, rv) => s <= sMax && Math.abs(rv - sm.rv) <= rTol;
   }
 
+  const LAB_CHROMA = 9; // samples at least this colourful use the Lab test; duller ones (white/black/grey) use brightness
+  const isLabColour = sm => sm.C != null && sm.C >= LAB_CHROMA;
   function colorMask(ctx, sm, t, loose = false) {
-    const N = ctx.W * ctx.H, m = new Uint8Array(N), f = matcher(sm, t, loose);
+    const N = ctx.W * ctx.H, m = new Uint8Array(N);
+    if (isLabColour(sm)) { const f = labMatcher(ctx, sm, t, loose); for (let i = 0; i < N; i++) m[i] = f(i) ? 1 : 0; return m; }
+    const f = matcher(sm, t, loose);
     for (let i = 0; i < N; i++) m[i] = f(ctx.h[i], ctx.s[i], ctx.v[i], ctx.rv[i]) ? 1 : 0;
     return m;
   }
@@ -270,7 +303,9 @@ const Detect = (() => {
   // around it, both in order of rising edge strength, so they meet on the strongest edge: the hold's outline.
   // Wall markers: the window border, pixels coloured like the wall around this hold, and dark shadows.
   // Returns { lab, comps } like components(), one label per kept seed.
-  function watershed(ctx, seedLab, seeds, loose, darkHold) {
+  function watershed(ctx, seedLab, seeds, loose, darkHold, sm) {
+    // clearly another colour (e.g. a red hold touching a green one): wall, not part of this hold
+    const otherColour = sm && isLabColour(sm) ? i => ctx.C[i] >= 15 && hueDiff(ctx.hab[i], sm.hab) > 50 : () => false;
     const { W, H, rgb, rv } = ctx, N = W * H, G = gradient(ctx);
     const L = new Int32Array(N), win = new Uint8Array(N);
     const keep = seeds.filter(c => c.area / N >= MIN_AREA * 0.3 && c.area / N <= MAX_AREA);
@@ -314,7 +349,7 @@ const Detect = (() => {
         const j = i * 4, r = rgb[j], g = rgb[j + 1], b = rgb[j + 2], s = r + g + b + 1;
         const d = Math.max(Math.abs(r - wr), Math.abs(g - wg), Math.abs(b - wb));
         const dc = Math.abs(r / s - wr / ws) + Math.abs(g / s - wg / ws) + Math.abs(b / s - wb / ws), br = s / ws;
-        if (d < 20 || (!darkHold && rv[i] < 0.72)) L[i] = -1;
+        if (d < 20 || (!darkHold && rv[i] < 0.72) || otherColour(i)) L[i] = -1;
         else if (dc < 0.045 && br > 0.2 && br < 1.1) wallish[i] = 1;
       }
     }
@@ -347,7 +382,11 @@ const Detect = (() => {
       // a hold stands out from what surrounds it; a brighter patch of a volume barely does
       let mr = 0, mg = 0, mb = 0, n = 0;
       for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) { const i = y * W + x; if (seedLab[i] === c.label) { mr += rgb[i * 4]; mg += rgb[i * 4 + 1]; mb += rgb[i * 4 + 2]; n++; } }
-      if (Math.max(Math.abs(mr / n - c.wall[0]), Math.abs(mg / n - c.wall[1]), Math.abs(mb / n - c.wall[2])) < 28) continue;
+      // compared in Lab so a dull colour on a dull wall still counts (olive green on blue-grey is ~25 apart)
+      const [l1, a1, b1] = rgbToLab(mr / n, mg / n, mb / n), [l2, a2, b2] = rgbToLab(...c.wall);
+      // ...and a coloured hold on a grey wall stands out by colour alone, even next to a bright window edge
+      if (sm && isLabColour(sm) ? Math.hypot(l1 - l2, a1 - a2, b1 - b2) < 12 && Math.hypot(a1, b1) - Math.hypot(a2, b2) < 8
+        : Math.max(Math.abs(mr / n - c.wall[0]), Math.abs(mg / n - c.wall[1]), Math.abs(mb / n - c.wall[2])) < 28) continue; // white/black/grey: brightness step
       let area = 0, sx = 0, sy = 0, x0 = W, y0 = H, x1 = 0, y1 = 0, first = -1;
       const inHold = i => L[i] === c.k;
       let edge = 0;
@@ -377,7 +416,11 @@ const Detect = (() => {
     for (const c of comps) {
       const m = new Uint8Array((c.x1 - c.x0 + 1) * (c.y1 - c.y0 + 1)), bw = c.x1 - c.x0 + 1;
       for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (lab[y * W + x] === c.label) m[(y - c.y0) * bw + x - c.x0] = 1;
-      const filled = fillHoles(morph(morph(m, bw, c.y1 - c.y0 + 1, true), bw, c.y1 - c.y0 + 1, false), bw, c.y1 - c.y0 + 1);
+      const bh = c.y1 - c.y0 + 1;
+      let filled = fillHoles(morph(morph(m, bw, bh, true), bw, bh, false), bw, bh);
+      // trim thin spurs where the flood ran along a lit strip of wall: open by a radius scaled to the hold
+      const r = Math.min(3, Math.floor(Math.sqrt(c.area) / 14));
+      if (r > 0) { let o = filled; for (let k = 0; k < r; k++) o = morph(o, bw, bh, false); for (let k = 0; k < r; k++) o = morph(o, bw, bh, true); for (let i = 0; i < o.length; i++) o[i] &= filled[i]; if (o.some(v => v)) filled = o; }
       const { lab: l2, comps: cs } = components(filled, bw, c.y1 - c.y0 + 1);
       if (!cs.length) continue;
       const big = cs.reduce((a, b) => (b.area > a.area ? b : a));
@@ -390,21 +433,56 @@ const Detect = (() => {
   }
 
   function findHolds(ctx, sm, t = 0.5) {
+    let comps = holdPass(ctx, sm, t);
+    // One tap samples one spot (lit top, shaded side, chalked edge), so the colour can be off for the rest of the
+    // route. Re-estimate it from every hold the first pass found, then find holds again with that colour.
+    if (isLabColour(sm)) {
+      for (let k = 0, cur = sm; k < 3 && comps.length >= 2; k++) {
+        const ref = routeColour(ctx, cur, t);
+        if (!ref) break;
+        const moved = hueDiff(ref.hab, cur.hab) > 3 || Math.abs(ref.L - cur.L) > 3 || Math.abs(ref.C - cur.C) > 3;
+        comps = holdPass(ctx, ref, t); cur = ref;
+        if (!moved) break;
+      }
+    }
+    return holdsFrom(ctx, comps);
+  }
+  function holdPass(ctx, sm, t) {
     const { W, H } = ctx;
-    const loose = colorMask(ctx, sm, t, true);
-    const seedMask = grow(cleanup(colorMask(ctx, sm, t), W, H), loose, W, H);
+    const loose = colorMask(ctx, sm, t, true), strict = colorMask(ctx, sm, t);
+    const seedMask = grow(cleanup(strict, W, H), loose, W, H);
     const seeds = components(seedMask, W, H);
     ctx.seeds = seeds; // kept for debugging/tests
-    const { lab, comps } = watershed(ctx, seeds.lab, seeds.comps, loose, sm.rv != null && sm.rv < 0.9);
-    ctx.last = { lab, comps };
-    const N = W * H, holds = [];
+    const { lab, comps } = watershed(ctx, seeds.lab, seeds.comps, loose, sm.rv != null && sm.rv < 0.9, sm);
+    ctx.last = { lab, comps, strict, sm };
+    const N = W * H;
+    return comps.filter(c => { const a = c.area / N; return a >= MIN_AREA && a <= MAX_AREA && c.area / ((c.x1 - c.x0 + 1) * (c.y1 - c.y0 + 1)) >= 0.18; });
+  }
+  // Median Lab colour of the strict-matching pixels inside the holds just found (each hold weighted by sqrt of its
+  // size, so one big rail doesn't decide alone).
+  function routeColour(ctx, sm, t) {
+    const W = ctx.W, { lab, strict } = ctx.last;
+    const vals = { L: [], C: [], a: [], b: [], rv: [] };
+    for (const c of ctx.last.comps) {
+      const px = [];
+      for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) { const i = y * W + x; if (lab[i] === c.label && strict[i]) px.push(i); }
+      if (!px.length) continue;
+      const step = Math.max(1, Math.round(px.length / (12 * Math.sqrt(px.length)))); // ~sqrt-weighted subsample
+      for (let k = 0; k < px.length; k += step) {
+        const i = px[k], ha = ctx.hab[i] * Math.PI / 180;
+        vals.L.push(ctx.L[i]); vals.C.push(ctx.C[i]); vals.a.push(Math.cos(ha) * ctx.C[i]); vals.b.push(Math.sin(ha) * ctx.C[i]); vals.rv.push(ctx.rv[i]);
+      }
+    }
+    if (vals.L.length < 20) return null;
+    const med = v => v.sort((p, q) => p - q)[v.length >> 1];
+    const a = med(vals.a), b = med(vals.b);
+    return { ...sm, L: med(vals.L), C: med(vals.C), hab: (Math.atan2(b, a) * 180 / Math.PI + 360) % 360, rv: med(vals.rv) };
+  }
+  function holdsFrom(ctx, comps) {
+    const { W, H } = ctx, { lab } = ctx.last, holds = [];
     for (const c of comps) {
-      const a = c.area / N;
-      if (a < MIN_AREA || a > MAX_AREA) continue;
-      const bw = c.x1 - c.x0 + 1, bh = c.y1 - c.y0 + 1;
-      if (c.area / (bw * bh) < 0.18) continue; // stringy noise (tape lines, edges)
       const h = holdFrom(c, lab, W, H);
-      if (a <= 0.0025) h._shape = tipShape(c, lab, W);
+      if (c.area / (W * H) <= 0.0025) h._shape = tipShape(c, lab, W);
       holds.push(h);
     }
     const arrows = findArrows(holds, W, H);
@@ -417,30 +495,40 @@ const Detect = (() => {
   // Start arrows (Bouldering Project style): small tags in the route colour beside a start hold, pointing at it.
   // An arrow is a route-coloured blob much smaller than the hold next to it, clearly pointed, whose tip points
   // at that hold. Arrows are taken out of the hold list and their holds become the start (up to two).
-  // Pixel-level shape of a small blob: its tip (farthest pixel from the centre) and how lopsided it is toward
+  // Pixel-level shape of a small blob: its tip (along its mirror axis) and how lopsided it is toward
   // the tip. An arrowhead's centre sits near its wide back, so the tip is ~1.3-2x farther than the back after cleanup; round and
   // oval holds are symmetric (~1x). Measured on pixels because smoothing rounds a small tip off.
   function tipShape(c, lab, W) {
-    const px = [];
-    for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (lab[y * W + x] === c.label) px.push(x, y);
-    let tipD = 0, tx = 0, ty = 0;
-    for (let i = 0; i < px.length; i += 2) { const d = Math.hypot(px[i] - c.cx, px[i + 1] - c.cy); if (d > tipD) { tipD = d; tx = px[i]; ty = px[i + 1]; } }
-    if (!tipD) return null;
-    const ux = (tx - c.cx) / tipD, uy = (ty - c.cy) / tipD;
-    let back = 0;
-    for (let i = 0; i < px.length; i += 2) back = Math.max(back, -((px[i] - c.cx) * ux + (px[i + 1] - c.cy) * uy));
-    return { ux, uy, tipD, asym: tipD / Math.max(0.5, back) };
+    const px = [], bw = c.x1 - c.x0 + 1, bh = c.y1 - c.y0 + 1, inside = new Uint8Array(bw * bh);
+    for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (lab[y * W + x] === c.label) { px.push(x - c.cx, y - c.cy); inside[(y - c.y0) * bw + x - c.x0] = 1; }
+    if (px.length < 12) return null;
+    const has = (x, y) => { x = Math.round(x + c.cx) - c.x0; y = Math.round(y + c.cy) - c.y0; return x >= 0 && y >= 0 && x < bw && y < bh && inside[y * bw + x]; };
+    // An arrowhead is mirror-symmetric about the line it points along (its wings are not), so find that axis
+    // first, then the tip is whichever end of it reaches farther from the centre.
+    let best = null;
+    for (let k = 0; k < 24; k++) {
+      const a = k / 24 * Math.PI, ux = Math.cos(a), uy = Math.sin(a);
+      let sym = 0, fwd = 0, back = 0;
+      for (let i = 0; i < px.length; i += 2) {
+        const x = px[i], y = px[i + 1], p = x * ux + y * uy;
+        if (has(2 * p * ux - x, 2 * p * uy - y)) sym++;
+        if (p > fwd) fwd = p; else if (-p > back) back = -p;
+      }
+      sym /= px.length / 2;
+      if (!best || sym > best.sym) best = fwd >= back ? { sym, ux, uy, tipD: fwd, asym: fwd / Math.max(0.5, back) } : { sym, ux: -ux, uy: -uy, tipD: back, asym: back / Math.max(0.5, fwd) };
+    }
+    return best;
   }
   function findArrows(holds, W, H) {
     const rad = h => Math.sqrt(h.area * W * H / Math.PI);
     const found = [];
     for (const a of holds) {
       const s = a._shape;
-      if (!s || s.asym < 1.22) continue; // not an arrowhead (with the checks below, which it must point at)
+      if (!s || s.asym < 1.22 || a.area > 0.0012) continue; // not an arrowhead (tags are small; with the checks below, which it must point at)
       const ax = a.cx * W, ay = a.cy * H, { ux, uy, tipD } = s;
       let best = null, bestD = Infinity;
       for (const h of holds) {
-        if (h === a || h.area < 3.3 * a.area) continue; // the hold must be much bigger than the arrow
+        if (h === a || h.area < 6 * a.area) continue; // the hold must be much bigger than the arrow (tags are ~10x+ smaller)
         const vx = h.cx * W - ax, vy = h.cy * H - ay, d = Math.hypot(vx, vy);
         if (d > 2.5 * rad(h) + 2.5 * tipD) continue;
         if ((vx * ux + vy * uy) / d < Math.cos(35 * Math.PI / 180)) continue; // not in front of the tip
@@ -498,7 +586,7 @@ const Detect = (() => {
         let best = comps.find(c => lab[py * W + px] === c.label) || comps.sort((a, b) => b.area - a.area)[0];
         if (best && best.area >= minPx) {
           // snap the colour region out to the hold's real edges
-          const ws = watershed(ctx, lab, [best], colorMask(ctx, seed, t, true), seed.rv != null && seed.rv < 0.9);
+          const ws = watershed(ctx, lab, [best], colorMask(ctx, seed, t, true), seed.rv != null && seed.rv < 0.9, seed);
           if (ws.comps.length) return holdFrom(ws.comps[0], ws.lab, W, H);
           return holdFrom(best, lab, W, H);
         }
@@ -508,5 +596,5 @@ const Detect = (() => {
     return { id: uid(), pts: circlePts(px + 0.5, py + 0.5, r, W, H), cx: +(nx).toFixed(4), cy: +(ny).toFixed(4), area: +((Math.PI * r * r) / N).toFixed(6), circle: true };
   }
 
-  return { prepare, sample, findHolds, growAt, hueDiff };
+  return { prepare, sample, findHolds, growAt, hueDiff, colorMask };
 })();
