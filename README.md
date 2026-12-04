@@ -13,6 +13,7 @@ No Node needed. The test harness drives headless Microsoft Edge over the DevTool
 ```
 dotnet run tools/cdp.cs -- . test tests/e2e.js out
 dotnet run tools/cdp.cs -- . icons      # re-render icons/icon.svg to PNGs
+CHALK_BASE=https://hixafith.github.io/chalk-log/ dotnet run tools/cdp.cs -- . test tests/e2e.js out   # test the live site
 ```
 
 `tests/e2e.js` generates synthetic wall photos (textured gray wall, lighting gradient, holds in 10 colors, colored specks, volumes), checks detection for every color, then runs the whole app flow: add a climb, tap-to-fix, diagram, grade estimation and learning, timeline across years, filters, stats, export/import, delete, dark mode and offline reload.

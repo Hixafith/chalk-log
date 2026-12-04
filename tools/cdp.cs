@@ -61,7 +61,7 @@ try {
     if (ws == null) throw new Exception("Edge debug endpoint not reachable");
     var cdp = new Cdp(); await cdp.Connect(ws);
     await cdp.Send("Page.enable"); await cdp.Send("Runtime.enable");
-    string baseUrl = $"http://localhost:{Port}/";
+    string baseUrl = Environment.GetEnvironmentVariable("CHALK_BASE") ?? $"http://localhost:{Port}/";
 
     if (mode == "icons") {
         await cdp.Navigate(baseUrl + "icons/icon.svg");
