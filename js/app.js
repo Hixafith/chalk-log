@@ -1,5 +1,6 @@
 'use strict';
 // Chalk Log app controller.
+const APP_BUILD = 4; // shown in Settings; bump with sw.js VERSION
 const state = {
   climbs: [],
   ranges: {},          // color -> [{low, since}]  (dated history; last entry is current)
@@ -29,6 +30,7 @@ function confirmSheet(title, msg, okLabel = 'Delete') {
     (el, close) => el.querySelectorAll('[data-a]').forEach(b => b.onclick = () => close(b.dataset.a === 'yes')));
 }
 function show(view) {
+  if (state.updateReady && !state.draft && view !== 'add') { location.reload(); return; } // a new version arrived mid-edit
   $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + view));
 }
 function swatch(c) { return `<span class="swatch" style="background:${COLORS[c].hex}"></span>`; }
@@ -551,8 +553,20 @@ async function boot() {
   await refresh();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-    navigator.serviceWorker.register('sw.js').catch(err => console.warn('SW', err));
+    // Updates: the browser checks sw.js on launch and whenever the app comes back to the foreground. When a new
+    // version takes over, reload so the new code runs now, not on some later launch. If a climb is being edited,
+    // wait until it is saved or cancelled.
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+    }).catch(err => console.warn('SW', err));
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) return; // first install, nothing to refresh
+      state.updateReady = true;
+      if (!state.draft) location.reload();
+    });
   }
+  $('#app-build').textContent = `Version ${APP_BUILD}`;
   document.documentElement.dataset.ready = '1';
 }
 window.__chalk = { state, DB, Editor, Detect, Grade, Diagram, refresh, exportData, importData, setRange, openDetail, renderStats, show };

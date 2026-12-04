@@ -1,5 +1,6 @@
 'use strict';
-// Hold detection: HSV color match -> morphological cleanup -> connected components -> traced outlines.
+// Hold detection: colour decides WHICH holds (HSV match -> cleanup -> components), edges decide WHERE each
+// hold ends (marker-controlled watershed on the colour gradient), then the outline is traced.
 // All returned coordinates are normalized to 0..1 of image width/height.
 const Detect = (() => {
   const WORK = 640; // long side of working resolution
@@ -240,10 +241,161 @@ const Detect = (() => {
     return out;
   }
 
+  // ---------- edges: colour decides WHICH holds, edges decide WHERE each hold ends ----------
+  // Colour gradient magnitude (smoothed RGB, Sobel), 0..255. Cached on ctx.
+  function gradient(ctx) {
+    if (ctx.grad) return ctx.grad;
+    const { W, H, rgb } = ctx, N = W * H;
+    const ch = [0, 1, 2].map(c => { const a = new Float32Array(N); for (let i = 0; i < N; i++) a[i] = rgb[i * 4 + c]; return blur(blur(a, W, H), W, H); });
+    const G = new Uint8Array(N);
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const i = y * W + x; let m = 0;
+      for (const a of ch) {
+        const gx = a[i - W + 1] + 2 * a[i + 1] + a[i + W + 1] - a[i - W - 1] - 2 * a[i - 1] - a[i + W - 1];
+        const gy = a[i + W - 1] + 2 * a[i + W] + a[i + W + 1] - a[i - W - 1] - 2 * a[i - W] - a[i - W + 1];
+        m += gx * gx + gy * gy;
+      }
+      G[i] = Math.min(255, Math.sqrt(m) / 4);
+    }
+    return (ctx.grad = G);
+  }
+  function blur(a, W, H) { // 3x3 box, separable
+    const t = new Float32Array(a.length), o = new Float32Array(a.length);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; t[i] = (a[x > 0 ? i - 1 : i] + a[i] + a[x < W - 1 ? i + 1 : i]) / 3; }
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; o[i] = (t[y > 0 ? i - W : i] + t[i] + t[y < H - 1 ? i + W : i]) / 3; }
+    return o;
+  }
+
+  // Marker-controlled watershed. Each colour seed floods outward and the wall floods inward from a window
+  // around it, both in order of rising edge strength, so they meet on the strongest edge: the hold's outline.
+  // Wall markers: the window border, pixels coloured like the wall around this hold, and dark shadows.
+  // Returns { lab, comps } like components(), one label per kept seed.
+  function watershed(ctx, seedLab, seeds, loose, darkHold) {
+    const { W, H, rgb, rv } = ctx, N = W * H, G = gradient(ctx);
+    const L = new Int32Array(N), win = new Uint8Array(N);
+    const keep = seeds.filter(c => c.area / N >= MIN_AREA * 0.3 && c.area / N <= MAX_AREA);
+    keep.forEach((c, k) => {
+      c.k = k + 1;
+      const D = Math.round(Math.sqrt(c.area)) + 4;
+      c.wx0 = Math.max(0, c.x0 - D); c.wx1 = Math.min(W - 1, c.x1 + D); c.wy0 = Math.max(0, c.y0 - D); c.wy1 = Math.min(H - 1, c.y1 + D);
+      const border = [[], [], []];
+      const add = i => { for (let ch = 0; ch < 3; ch++) border[ch].push(rgb[i * 4 + ch]); };
+      for (let x = c.wx0; x <= c.wx1; x++) { add(c.wy0 * W + x); add(c.wy1 * W + x); }
+      for (let y = c.wy0; y <= c.wy1; y++) { add(y * W + c.wx0); add(y * W + c.wx1); }
+      c.wall = border.map(v => v.sort((a, b) => a - b)[v.length >> 1]);
+      for (let y = c.wy0; y <= c.wy1; y++) for (let x = c.wx0; x <= c.wx1; x++) win[y * W + x] = 1;
+    });
+    for (const c of keep) for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) { const i = y * W + x; if (seedLab[i] === c.label) L[i] = c.k; }
+    for (let i = 0; i < N; i++) if (!win[i] && !L[i]) L[i] = -1;
+    // big same-colour areas (volumes, wall panels) are not holds: they count as wall
+    const bigLab = new Uint8Array(N);
+    for (const c of seeds) if (c.area / N > MAX_AREA) for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) { const i = y * W + x; if (seedLab[i] === c.label) { L[i] = -1; bigLab[i] = 1; } }
+    // slivers of such an area (cut off by lighting) hug it along much of their outline: drop them
+    if (seeds.some(c => c.area / N > MAX_AREA)) for (const c of keep) {
+      let bnd = 0, near = 0;
+      for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) {
+        const i = y * W + x; if (seedLab[i] !== c.label) continue;
+        if (x > 0 && x < W - 1 && y > 0 && y < H - 1 && seedLab[i - 1] === c.label && seedLab[i + 1] === c.label && seedLab[i - W] === c.label && seedLab[i + W] === c.label) continue;
+        bnd++;
+        let hit = false;
+        for (let dy = -3; dy <= 3 && !hit; dy++) for (let dx = -3; dx <= 3; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < W && Y < H && bigLab[Y * W + X]) { hit = true; break; } }
+        if (hit) near++;
+      }
+      if (near > 0.3 * bnd) { c.sliver = true; for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) { const i = y * W + x; if (seedLab[i] === c.label) L[i] = -1; } }
+    }
+    // wallish: looks like this hold's surrounding wall, or that wall in shadow (same chromaticity, darker)
+    const wallish = new Uint8Array(N);
+    for (const c of keep) {
+      const [wr, wg, wb] = c.wall, ws = wr + wg + wb + 1;
+      for (let y = c.wy0; y <= c.wy1; y++) for (let x = c.wx0; x <= c.wx1; x++) {
+        const i = y * W + x;
+        if (L[i] || loose[i]) continue;
+        if (y === c.wy0 || y === c.wy1 || x === c.wx0 || x === c.wx1) { L[i] = -1; continue; }
+        const j = i * 4, r = rgb[j], g = rgb[j + 1], b = rgb[j + 2], s = r + g + b + 1;
+        const d = Math.max(Math.abs(r - wr), Math.abs(g - wg), Math.abs(b - wb));
+        const dc = Math.abs(r / s - wr / ws) + Math.abs(g / s - wg / ws) + Math.abs(b / s - wb / ws), br = s / ws;
+        if (d < 20 || (!darkHold && rv[i] < 0.72)) L[i] = -1;
+        else if (dc < 0.045 && br > 0.2 && br < 1.1) wallish[i] = 1;
+      }
+    }
+    // Priority flood (bucket queue over edge strength). The wall enters pixels that don't look like wall only at
+    // a +WALL_COST penalty, so a hold can cross a strong edge inside itself (lit vs shaded) before the wall
+    // gets around its outer edge.
+    const WALL_COST = 70;
+    const buckets = Array.from({ length: 256 }, () => []), best = new Uint16Array(N).fill(999);
+    const nb = (p, f) => { const x = p % W; if (x > 0) f(p - 1); if (x < W - 1) f(p + 1); if (p >= W) f(p - W); if (p < N - W) f(p + W); };
+    const offer = (q, lbl, lvl) => {
+      if (L[q]) return;
+      const pr = Math.min(255, Math.max(lvl, lbl < 0 && !wallish[q] ? G[q] + WALL_COST : G[q]));
+      if (pr >= best[q]) return;
+      best[q] = pr; buckets[pr].push(q, lbl);
+    };
+    for (let p = 0; p < N; p++) if (L[p] && win[p]) { const l = L[p]; nb(p, q => offer(q, l, 0)); }
+    for (let lvl = 0; lvl < 256; lvl++) {
+      const b = buckets[lvl];
+      while (b.length) {
+        const lbl = b.pop(), p = b.pop();
+        if (L[p]) continue;
+        L[p] = lbl;
+        nb(p, q => offer(q, lbl, lvl));
+      }
+    }
+    // collect each hold; one that ballooned past 5x its seed leaked through a weak edge, so keep the seed
+    const lab = new Int32Array(N), comps = [];
+    for (const c of keep) {
+      if (c.sliver) continue;
+      // a hold stands out from what surrounds it; a brighter patch of a volume barely does
+      let mr = 0, mg = 0, mb = 0, n = 0;
+      for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) { const i = y * W + x; if (seedLab[i] === c.label) { mr += rgb[i * 4]; mg += rgb[i * 4 + 1]; mb += rgb[i * 4 + 2]; n++; } }
+      if (Math.max(Math.abs(mr / n - c.wall[0]), Math.abs(mg / n - c.wall[1]), Math.abs(mb / n - c.wall[2])) < 28) continue;
+      let area = 0, sx = 0, sy = 0, x0 = W, y0 = H, x1 = 0, y1 = 0, first = -1;
+      const inHold = i => L[i] === c.k;
+      let edge = 0;
+      for (let y = c.wy0; y <= c.wy1; y++) for (let x = c.wx0; x <= c.wx1; x++) if (inHold(y * W + x)) {
+        area++;
+        if (y <= c.wy0 + 1 || y >= c.wy1 - 1 || x <= c.wx0 + 1 || x >= c.wx1 - 1) edge++;
+      }
+      // leaked: ballooned, or ran out to the window edge (a real hold sits inside its window)
+      const perim = 2 * (c.wx1 - c.wx0 + c.wy1 - c.wy0);
+      const leaked = area > 5 * c.area || edge > 0.12 * perim;
+      const winArea = (c.wx1 - c.wx0 + 1) * (c.wy1 - c.wy0 + 1);
+      if (leaked && (c.area / N < 6 * MIN_AREA || area > 0.6 * winArea)) continue; // a few matching pixels on a big surface: colour noise on a volume
+      const use = leaked ? i => seedLab[i] === c.label : inHold;
+      area = 0;
+      for (let y = c.wy0; y <= c.wy1; y++) for (let x = c.wx0; x <= c.wx1; x++) {
+        const i = y * W + x; if (!use(i) || lab[i]) continue;
+        lab[i] = comps.length + 1; area++; sx += x; sy += y;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; if (first < 0) first = i;
+      }
+      if (area) comps.push({ label: comps.length + 1, area, cx: sx / area, cy: sy / area, x0, y0, x1, y1, first });
+    }
+    // the flood can leave a hold in a few pieces: keep each label's largest connected piece
+    return largestPieces(lab, comps, W, H);
+  }
+  function largestPieces(lab, comps, W, H) {
+    const N = W * H, out = new Int32Array(N), res = [];
+    for (const c of comps) {
+      const m = new Uint8Array((c.x1 - c.x0 + 1) * (c.y1 - c.y0 + 1)), bw = c.x1 - c.x0 + 1;
+      for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) if (lab[y * W + x] === c.label) m[(y - c.y0) * bw + x - c.x0] = 1;
+      const filled = fillHoles(morph(morph(m, bw, c.y1 - c.y0 + 1, true), bw, c.y1 - c.y0 + 1, false), bw, c.y1 - c.y0 + 1);
+      const { lab: l2, comps: cs } = components(filled, bw, c.y1 - c.y0 + 1);
+      if (!cs.length) continue;
+      const big = cs.reduce((a, b) => (b.area > a.area ? b : a));
+      const k = res.length + 1;
+      let first = -1;
+      for (let y = 0; y <= c.y1 - c.y0; y++) for (let x = 0; x < bw; x++) if (l2[y * bw + x] === big.label) { const i = (y + c.y0) * W + x + c.x0; out[i] = k; if (first < 0) first = i; }
+      res.push({ label: k, area: big.area, cx: big.cx + c.x0, cy: big.cy + c.y0, x0: big.x0 + c.x0, y0: big.y0 + c.y0, x1: big.x1 + c.x0, y1: big.y1 + c.y0, first });
+    }
+    return { lab: out, comps: res };
+  }
+
   function findHolds(ctx, sm, t = 0.5) {
     const { W, H } = ctx;
-    const mask = grow(cleanup(colorMask(ctx, sm, t), W, H), colorMask(ctx, sm, t, true), W, H);
-    const { lab, comps } = components(mask, W, H);
+    const loose = colorMask(ctx, sm, t, true);
+    const seedMask = grow(cleanup(colorMask(ctx, sm, t), W, H), loose, W, H);
+    const seeds = components(seedMask, W, H);
+    ctx.seeds = seeds; // kept for debugging/tests
+    const { lab, comps } = watershed(ctx, seeds.lab, seeds.comps, loose, sm.rv != null && sm.rv < 0.9);
     ctx.last = { lab, comps };
     const N = W * H, holds = [];
     for (const c of comps) {
@@ -297,7 +449,12 @@ const Detect = (() => {
       if (clean[py * W + px] || clean.some(Boolean)) {
         const { lab, comps } = components(clean, W, H);
         let best = comps.find(c => lab[py * W + px] === c.label) || comps.sort((a, b) => b.area - a.area)[0];
-        if (best && best.area >= minPx) return holdFrom(best, lab, W, H);
+        if (best && best.area >= minPx) {
+          // snap the colour region out to the hold's real edges
+          const ws = watershed(ctx, lab, [best], colorMask(ctx, seed, t, true), seed.rv != null && seed.rv < 0.9);
+          if (ws.comps.length) return holdFrom(ws.comps[0], ws.lab, W, H);
+          return holdFrom(best, lab, W, H);
+        }
       }
     }
     const r = 0.025 * Math.min(W, H);
