@@ -18,4 +18,4 @@ CHALK_BASE=https://hixafith.github.io/chalk-log/ dotnet run tools/cdp.cs -- . te
 
 `tests/e2e.js` generates synthetic wall photos (textured gray wall, lighting gradient, holds in 10 colors, colored specks, volumes), checks detection for every color, then runs the whole app flow: add a climb, tap-to-fix, diagram, grade estimation and learning, timeline across years, filters, stats, export/import, delete, dark mode and offline reload.
 
-When you change any app file, bump `VERSION` in `sw.js` so installed phones pick up the update.
+The service worker serves from cache and refreshes it in the background, so an installed phone picks up a new deploy on the next launch after it has been online. Bump `VERSION` in `sw.js` when you add or rename app files.
