@@ -58,23 +58,32 @@ const Detect = (() => {
 
   const hueDiff = (a, b) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
 
-  function matcher(sm, t) {
+  // loose = the relaxed test used only to grow a hold outward from pixels that passed the strict test
+  // (catches the parts of a hold that are shaded, tinted, dirty or highlighted).
+  function matcher(sm, t, loose = false) {
     if (sm.s >= 0.2 && sm.v >= 0.18) {
-      const hueTol = 6 + 18 * t, sMin = Math.max(0.14, sm.s * (0.55 - 0.3 * t)), vMin = Math.max(0.1, sm.v * (0.45 - 0.25 * t));
-      return (h, s, v) => s >= sMin && v >= vMin && hueDiff(h, sm.h) <= hueTol;
+      const L = loose ? 0.6 : 1;
+      const hueTol = (6 + 18 * t) / L, sMin = Math.max(0.1, sm.s * (0.55 - 0.3 * t) * L), vMin = Math.max(0.08, sm.v * (0.45 - 0.25 * t) * L);
+      const hueOk = (h, s, v) => s >= sMin && v >= vMin && hueDiff(h, sm.h) <= hueTol;
+      // a pale tinted hold (cream, beige, pastel) brighter than the wall: its untinted parts belong to it too
+      if (loose && sm.s < 0.5 && sm.rv != null && sm.rv >= 1.15) {
+        const thr = 1 + (sm.rv - 1) * 0.45;
+        return (h, s, v, rv) => hueOk(h, s, v) || (s <= 0.22 && rv >= thr);
+      }
+      return hueOk;
     }
-    const sMax = Math.max(0.16, sm.s + 0.06 + 0.1 * t);
-    if (sm.rv == null) { const vTol = 0.07 + 0.16 * t; return (h, s, v) => s <= sMax && Math.abs(v - sm.v) <= vTol; }
+    const sMax = Math.max(0.16, sm.s + 0.06 + 0.1 * t) + (loose ? 0.25 : 0);
+    if (sm.rv == null) { const vTol = (0.07 + 0.16 * t) * (loose ? 1.6 : 1); return (h, s, v) => s <= sMax && Math.abs(v - sm.v) <= vTol; }
     // Brighter than the wall (white) or darker (black): match one-sidedly relative to local wall brightness.
-    const k = 0.6 - 0.35 * t;
+    const k = (0.6 - 0.35 * t) * (loose ? 0.55 : 1);
     if (sm.rv >= 1.08) { const thr = 1 + (sm.rv - 1) * k; return (h, s, v, rv) => s <= sMax && rv >= thr; }
     if (sm.rv <= 0.92) { const thr = 1 - (1 - sm.rv) * k; return (h, s, v, rv) => s <= sMax + 0.1 && rv <= thr; }
-    const rTol = 0.04 + 0.08 * t;
+    const rTol = (0.04 + 0.08 * t) * (loose ? 1.6 : 1);
     return (h, s, v, rv) => s <= sMax && Math.abs(rv - sm.rv) <= rTol;
   }
 
-  function colorMask(ctx, sm, t) {
-    const N = ctx.W * ctx.H, m = new Uint8Array(N), f = matcher(sm, t);
+  function colorMask(ctx, sm, t, loose = false) {
+    const N = ctx.W * ctx.H, m = new Uint8Array(N), f = matcher(sm, t, loose);
     for (let i = 0; i < N; i++) m[i] = f(ctx.h[i], ctx.s[i], ctx.v[i], ctx.rv[i]) ? 1 : 0;
     return m;
   }
@@ -190,9 +199,50 @@ const Detect = (() => {
 
   const MIN_AREA = 0.00012, MAX_AREA = 0.035;
 
+  // Hysteresis: grow each strict-match blob into neighbouring loose-match pixels, at most ~0.8·√area steps
+  // away, so a hold whose colour varies across it is outlined whole. Then close small gaps and fill holes.
+  function grow(strict, loose, W, H) {
+    const N = W * H, { lab, comps } = components(strict, W, H);
+    const out = new Uint8Array(N), dist = new Int32Array(N).fill(-1);
+    let queue = new Int32Array(1024), qn = 0;
+    const push = p => { if (qn === queue.length) { const q2 = new Int32Array(qn * 2); q2.set(queue); queue = q2; } queue[qn++] = p; };
+    for (const c of comps) {
+      const a = c.area / N;
+      if (a > MAX_AREA) { for (let i = c.first; i < N; i++) if (lab[i] === c.label) out[i] = 1; continue; } // walls/volumes: keep as-is (dropped later)
+      const D = Math.max(5, Math.round(0.8 * Math.sqrt(c.area)));
+      qn = 0;
+      for (let y = c.y0; y <= c.y1; y++) for (let x = c.x0; x <= c.x1; x++) { const i = y * W + x; if (lab[i] === c.label) { out[i] = 1; dist[i] = 0; push(i); } }
+      if (a < MIN_AREA * 0.3) continue; // specks don't grow
+      const seeds = qn, cap = seeds * 3;
+      for (let k = 0; k < qn && qn <= cap; k++) {
+        const p = queue[k], d = dist[p], x = p % W, y = (p - x) / W;
+        if (d >= D) continue;
+        if (x > 0) tryAdd(p - 1, d); if (x < W - 1) tryAdd(p + 1, d); if (y > 0) tryAdd(p - W, d); if (y < H - 1) tryAdd(p + W, d);
+      }
+      // grew to more than 3x: it's leaking into a wall/volume of similar colour, so keep the strict shape
+      if (qn > cap) for (let k = seeds; k < qn; k++) out[queue[k]] = 0;
+    }
+    function tryAdd(q, d) { if (out[q] || !loose[q] || strict[q]) return; out[q] = 1; dist[q] = d + 1; push(q); }
+    let r = morph(morph(out, W, H, true), W, H, false); // close 1px gaps
+    return fillHoles(r, W, H);
+  }
+  // fill enclosed background (chalk spots, bolt holes) so outlines and areas cover the whole hold
+  function fillHoles(m, W, H) {
+    const N = W * H, bg = new Uint8Array(N), st = [];
+    for (let x = 0; x < W; x++) { st.push(x, (H - 1) * W + x); }
+    for (let y = 0; y < H; y++) { st.push(y * W, y * W + W - 1); }
+    while (st.length) {
+      const p = st.pop(); if (m[p] || bg[p]) continue; bg[p] = 1;
+      const x = p % W;
+      if (x > 0) st.push(p - 1); if (x < W - 1) st.push(p + 1); if (p >= W) st.push(p - W); if (p < N - W) st.push(p + W);
+    }
+    const out = new Uint8Array(N); for (let i = 0; i < N; i++) out[i] = bg[i] ? 0 : 1;
+    return out;
+  }
+
   function findHolds(ctx, sm, t = 0.5) {
     const { W, H } = ctx;
-    const mask = cleanup(colorMask(ctx, sm, t), W, H);
+    const mask = grow(cleanup(colorMask(ctx, sm, t), W, H), colorMask(ctx, sm, t, true), W, H);
     const { lab, comps } = components(mask, W, H);
     ctx.last = { lab, comps };
     const N = W * H, holds = [];

@@ -80,6 +80,62 @@
     return { canvas: c, truth, W, H };
   }
 
+  // A wall like a real gym photo: muted sea-green wall, cream holds where part of each hold is warmer/yellower
+  // (lighting, dirt, rubber marks), cast shadows, chalk. Used to check outline SHAPE, not just recall.
+  function makeTwoToneWall(seed, W = 900, H = 1200, n = 10) {
+    const R = rng(seed);
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    const img = g.createImageData(W, H);
+    for (let i = 0; i < W * H; i++) { const k = (R() - 0.5) * 14; img.data[i * 4] = 112 + k; img.data[i * 4 + 1] = 160 + k; img.data[i * 4 + 2] = 140 + k; img.data[i * 4 + 3] = 255; }
+    g.putImageData(img, 0, 0);
+    const truth = [], placed = [];
+    let guard = 0;
+    while (truth.length < n && guard++ < 4000) {
+      const r = 26 + R() * 34, x = 80 + R() * (W - 160), y = 80 + R() * (H - 160);
+      if (placed.some(p => Math.hypot(p.x - x, p.y - y) < p.r + r + 60)) continue;
+      placed.push({ x, y, r });
+      const path = new Path2D(), m = 12, ph = R() * 6;
+      for (let i = 0; i < m; i++) { const a = i / m * Math.PI * 2, rr = r * (0.75 + 0.4 * R()) * (1 + 0.15 * Math.sin(a * 2 + ph)); const px = x + Math.cos(a) * rr * 1.2, py = y + Math.sin(a) * rr * 0.85; i ? path.lineTo(px, py) : path.moveTo(px, py); }
+      path.closePath();
+      // cast shadow down-right
+      g.save(); g.translate(r * 0.35, r * 0.45); g.fillStyle = 'rgba(10,30,25,.45)'; g.fill(path); g.restore();
+      // cream body with shading
+      const grd = g.createLinearGradient(0, y - r, 0, y + r); grd.addColorStop(0, 'rgb(238,232,218)'); grd.addColorStop(1, 'rgb(196,190,178)');
+      g.fillStyle = grd; g.fill(path);
+      // a warm yellowish part across ~40% of the hold (the top/left), with a soft edge
+      g.save(); g.clip(path);
+      const ang = R() * Math.PI * 2, dx = Math.cos(ang), dy = Math.sin(ang);
+      const wg = g.createLinearGradient(x - dx * r, y - dy * r, x + dx * r, y + dy * r);
+      wg.addColorStop(0, 'rgba(236,214,150,1)'); wg.addColorStop(0.35, 'rgba(232,212,155,1)'); wg.addColorStop(0.5, 'rgba(232,212,155,0)'); wg.addColorStop(1, 'rgba(232,212,155,0)');
+      g.fillStyle = wg; g.fillRect(x - 2 * r, y - 2 * r, 4 * r, 4 * r);
+      g.restore();
+      g.fillStyle = 'rgba(35,30,30,.9)'; g.beginPath(); g.arc(x, y, 4, 0, 7); g.fill();
+      truth.push({ color: 'white', x, y, r, path, warmDir: [dx, dy] }); // warm tint is on the (x - dx·r) side
+    }
+    // gentle lighting falloff
+    g.globalCompositeOperation = 'multiply';
+    const lg = g.createLinearGradient(0, 0, W * 0.4, H); lg.addColorStop(0, '#ffffff'); lg.addColorStop(1, '#bdbdbd');
+    g.fillStyle = lg; g.fillRect(0, 0, W, H);
+    g.globalCompositeOperation = 'source-over';
+    return { canvas: c, truth, W, H };
+  }
+  // intersection-over-union of each truth hold with the detected outline nearest it
+  function shapeIoU(holds, wall) {
+    const g = wall.canvas.getContext('2d');
+    return wall.truth.map(t => {
+      const h = holds.slice().sort((a, b) => Math.hypot(a.cx * wall.W - t.x, a.cy * wall.H - t.y) - Math.hypot(b.cx * wall.W - t.x, b.cy * wall.H - t.y))[0];
+      if (!h || Math.hypot(h.cx * wall.W - t.x, h.cy * wall.H - t.y) > t.r * 1.5) return 0;
+      const P = new Path2D(); h.pts.forEach(([x, y], i) => i ? P.lineTo(x * wall.W, y * wall.H) : P.moveTo(x * wall.W, y * wall.H)); P.closePath();
+      let I = 0, U = 0; const e = t.r * 2.2;
+      for (let y = t.y - e; y <= t.y + e; y += 2) for (let x = t.x - e; x <= t.x + e; x += 2) {
+        const a = g.isPointInPath(t.path, x, y), b = g.isPointInPath(P, x, y);
+        if (a && b) I++; if (a || b) U++;
+      }
+      return U ? I / U : 0;
+    });
+  }
+
   function evalDetection(holds, wall, color) {
     const T = wall.truth.filter(t => t.color === color);
     const near = (h, t) => Math.hypot(h.cx * wall.W - t.x, h.cy * wall.H - t.y) < t.r * 1.3 + 6;
@@ -120,6 +176,31 @@
         }
       }
       return { ok, info: results, save };
+    }],
+    ['detection-shape', async () => {
+      // tap either the cream side or the warm (yellowish) side of a hold; every outline must cover the whole hold
+      const info = {}, save = {};
+      let ok = true;
+      for (const seed of [5, 17, 33]) {
+        const wall = makeTwoToneWall(seed);
+        if (seed === 5) save['wall-twotone.jpg'] = wall.canvas.toDataURL('image/jpeg', 0.9);
+        const ctx = C.Detect.prepare(wall.canvas);
+        const t = wall.truth[0];
+        for (const [side, sgn] of [['cream', 1], ['warm', -1]]) { // the warm tint sits on the -warmDir side
+          const at = f => [(t.x + sgn * t.warmDir[0] * t.r * f) / wall.W, (t.y + sgn * t.warmDir[1] * t.r * f) / wall.H];
+          const sm = C.Detect.sample(ctx, ...at(0.45));
+          const holds = C.Detect.findHolds(ctx, sm, 0.5);
+          const ious = shapeIoU(holds, wall);
+          const mean = ious.reduce((a, b) => a + b, 0) / ious.length, min = Math.min(...ious);
+          const r = info[`${seed}-${side}`] = { found: holds.length, meanIoU: +mean.toFixed(2), minIoU: +min.toFixed(2), s: sm.s };
+          if (mean < 0.8 || min < 0.6 || holds.length !== wall.truth.length) ok = false;
+          // tapping the other side of the hold to add it must also give the full shape
+          const g2 = C.Detect.growAt(ctx, (t.x - sgn * t.warmDir[0] * t.r * 0.4) / wall.W, (t.y - sgn * t.warmDir[1] * t.r * 0.4) / wall.H, sm, 0.5);
+          r.growIoU = +shapeIoU([g2], { ...wall, truth: [t] })[0].toFixed(2);
+          if (r.growIoU < 0.6) ok = false;
+        }
+      }
+      return { ok, info, save };
     }],
     ['set-ranges', async () => {
       click('#btn-settings');
